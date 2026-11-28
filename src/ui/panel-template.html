@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>lot-map</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f7f9;
+      --fg: #1c2229;
+      --muted: #5f6b76;
+      --line: #d8dee5;
+      --panel: #ffffff;
+      --ok: #2e7d43;
+      --wait: #8a6d1f;
+      --fail: #b3372e;
+      --accent: #2b5fa7;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #14181d;
+      --fg: #e3e8ee;
+      --muted: #97a2ad;
+      --line: #2c333b;
+      --panel: #1b2128;
+      --ok: #6fbf87;
+      --wait: #d3b35c;
+      --fail: #e07b72;
+      --accent: #7da9e0;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font: 13px/1.45 system-ui, sans-serif;
+    }
+    #root { padding: 12px; }
+    .header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+    .title { font-size: 14px; font-weight: 600; margin: 0; }
+    .badge {
+      font-size: 11px; padding: 1px 8px; border-radius: 8px;
+      border: 1px solid var(--line); background: var(--panel);
+    }
+    .badge.ok { color: var(--ok); }
+    .badge.wait { color: var(--wait); }
+    .badge.fail { color: var(--fail); }
+    .meta { margin-bottom: 10px; }
+    .meta-line { color: var(--muted); font-size: 12px; }
+    .heading {
+      font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); margin: 10px 0 4px;
+    }
+    .row {
+      display: flex; gap: 8px; align-items: baseline;
+      padding: 3px 0; border-bottom: 1px solid var(--line);
+    }
+    .row:last-child { border-bottom: none; }
+    .row-label { flex: 1 1 auto; }
+    .row-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .row-status { flex: 0 0 auto; }
+    .row.empty { color: var(--muted); }
+    .st-running { color: var(--accent); }
+    .st-done { color: var(--ok); }
+    .st-idle { color: var(--muted); }
+    .st-active { color: var(--accent); }
+    .st-attention, .st-error, .st-denied, .st-partial { color: var(--fail); }
+    .st-unknown { color: var(--muted); }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main id="root"></main>
+  <script>__PANEL_BUNDLE__</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "epoch": "epoch-invalid-fixed",
+  "revision": 1,
+  "mode": "current",
+  "availability": "ok",
+  "bind": { "status": "ok" },
+  "coverage": { "eventsLimit": 200, "truncatedEvents": false, "windowFrom": null, "windowTo": null },
+  "stations": [
+    { "id": "you", "status": "unknown", "lastActivityAt": null },
+    { "id": "model", "status": "unknown", "lastActivityAt": null },
+    { "id": "shell", "status": "unknown", "lastActivityAt": null },
+    { "id": "files", "status": "unknown", "lastActivityAt": null },
+    { "id": "browser", "status": "unknown", "lastActivityAt": null },
+    { "id": "network", "status": "unknown", "lastActivityAt": null },
+    { "id": "memory", "status": "unknown", "lastActivityAt": null },
+    { "id": "skills", "status": "unknown", "lastActivityAt": null },
+    { "id": "agents", "status": "unknown", "lastActivityAt": null },
+    { "id": "other", "status": "unknown", "lastActivityAt": null }
+  ],
+  "events": [],
+  "ring": null,
+  "sessionId": "CANARY-SESSION-UUID",
+  "directory": "CANARY-DIRECTORY",
+  "promptText": "CANARY-PROMPT-TEXT"
+}

@@ -1,0 +1,30 @@
+{
+  "name": "lot-map",
+  "version": "0.1.0",
+  "description": "Metadata of the current chat next to the chat. Spike: manual open, fixed snapshot, no model calls, no background reads.",
+  "description_i18n": {
+    "ru": "Метаданные текущего чата рядом с чатом. Спайк: ручное открытие, фиксированный снимок, без обращений к модели и фоновых чтений."
+  },
+  "author": {
+    "name": "lot-map port"
+  },
+  "mcpServers": {
+    "board": {
+      "type": "stdio",
+      "command": "${ZCODE_PLUGIN_ROOT}/runtime/node.exe",
+      "args": ["${ZCODE_PLUGIN_ROOT}/server/board-server.mjs"],
+      "cwd": "${ZCODE_PLUGIN_ROOT}"
+    }
+  },
+  "ui": {
+    "surfaces": [
+      {
+        "id": "board",
+        "title": { "en": "Chat map (spike)", "ru": "Карта чата (спайк)" },
+        "server": "board",
+        "resourceUri": "ui://lot-map/panel.html",
+        "availability": "session"
+      }
+    ]
+  }
+}

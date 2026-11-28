@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "epoch": "epoch-long-fixed",
+  "revision": 12,
+  "mode": "current",
+  "availability": "ok",
+  "bind": { "status": "ok" },
+  "coverage": {
+    "eventsLimit": 200,
+    "truncatedEvents": false,
+    "windowFrom": null,
+    "windowTo": null
+  },
+  "stations": [
+    { "id": "you", "status": "idle", "lastActivityAt": "2026-11-28T08:49:55.000Z" },
+    { "id": "model", "status": "idle", "lastActivityAt": "2026-11-28T08:49:58.000Z" },
+    { "id": "shell", "status": "active", "lastActivityAt": "2026-11-28T08:50:00.000Z" },
+    { "id": "files", "status": "unknown", "lastActivityAt": null },
+    { "id": "browser", "status": "unknown", "lastActivityAt": null },
+    { "id": "network", "status": "unknown", "lastActivityAt": null },
+    { "id": "memory", "status": "unknown", "lastActivityAt": null },
+    { "id": "skills", "status": "unknown", "lastActivityAt": null },
+    { "id": "agents", "status": "unknown", "lastActivityAt": null },
+    { "id": "other", "status": "unknown", "lastActivityAt": null }
+  ],
+  "events": [
+    {
+      "key": "evt-long-001-user",
+      "kind": "userMessage",
+      "station": "you",
+      "labelKey": "station.you",
+      "status": "done",
+      "startedAt": "2026-11-28T08:49:55.000Z",
+      "endedAt": "2026-11-28T08:49:55.000Z"
+    },
+    {
+      "key": "evt-long-002-bash",
+      "kind": "toolCall",
+      "station": "shell",
+      "labelKey": "tool.bash",
+      "status": "running",
+      "startedAt": "2026-11-28T08:50:00.000Z",
+      "endedAt": null
+    }
+  ],
+  "ring": null
+}

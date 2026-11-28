@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "epoch": "epoch-c-fixed",
+  "revision": 1,
+  "mode": "selected",
+  "availability": "ok",
+  "bind": { "status": "ok" },
+  "coverage": {
+    "eventsLimit": 200,
+    "truncatedEvents": false,
+    "windowFrom": null,
+    "windowTo": null
+  },
+  "stations": [
+    { "id": "you", "status": "idle", "lastActivityAt": "2026-11-28T11:00:00.000Z" },
+    { "id": "model", "status": "idle", "lastActivityAt": "2026-11-28T11:00:18.000Z" },
+    { "id": "shell", "status": "unknown", "lastActivityAt": null },
+    { "id": "files", "status": "unknown", "lastActivityAt": null },
+    { "id": "browser", "status": "unknown", "lastActivityAt": null },
+    { "id": "network", "status": "unknown", "lastActivityAt": null },
+    { "id": "memory", "status": "unknown", "lastActivityAt": null },
+    { "id": "skills", "status": "unknown", "lastActivityAt": null },
+    { "id": "agents", "status": "unknown", "lastActivityAt": null },
+    { "id": "other", "status": "unknown", "lastActivityAt": null }
+  ],
+  "events": [
+    {
+      "key": "evt-c-001-user",
+      "kind": "userMessage",
+      "station": "you",
+      "labelKey": "station.you",
+      "status": "done",
+      "startedAt": "2026-11-28T11:00:00.000Z",
+      "endedAt": "2026-11-28T11:00:00.000Z"
+    },
+    {
+      "key": "evt-c-002-turn",
+      "kind": "modelTurn",
+      "station": "model",
+      "labelKey": "station.model",
+      "status": "done",
+      "startedAt": "2026-11-28T11:00:01.000Z",
+      "endedAt": "2026-11-28T11:00:18.000Z"
+    }
+  ],
+  "ring": null
+}
