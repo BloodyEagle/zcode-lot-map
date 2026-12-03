@@ -6,28 +6,30 @@
   <title>lot-map</title>
   <style>
     :root {
-      color-scheme: light;
-      --bg: #f6f7f9;
-      --fg: #1c2229;
-      --muted: #5f6b76;
-      --line: #d8dee5;
-      --panel: #ffffff;
-      --ok: #2e7d43;
-      --wait: #8a6d1f;
-      --fail: #b3372e;
-      --accent: #2b5fa7;
-    }
-    :root[data-theme="dark"] {
       color-scheme: dark;
-      --bg: #14181d;
-      --fg: #e3e8ee;
-      --muted: #97a2ad;
-      --line: #2c333b;
-      --panel: #1b2128;
-      --ok: #6fbf87;
-      --wait: #d3b35c;
-      --fail: #e07b72;
-      --accent: #7da9e0;
+      --bg: #0a0c11;
+      --fg: #ebe6dc;
+      --muted: #9ba1ab;
+      --line: #272c36;
+      --spoke: #1a1e27;
+      --panel: #12151c;
+      --ok: #62c7ba;
+      --wait: #e1ac6e;
+      --fail: #e8654f;
+      --accent: #e1ac6e;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f5f2ea;
+      --fg: #1f2228;
+      --muted: #5f6570;
+      --line: #cfc9bc;
+      --spoke: #e3ded2;
+      --panel: #ffffff;
+      --ok: #1c8c81;
+      --wait: #8f560f;
+      --fail: #c5402b;
+      --accent: #b8762a;
     }
     html, body {
       margin: 0;
@@ -37,8 +39,8 @@
       font: 13px/1.45 system-ui, sans-serif;
     }
     #root { padding: 12px; }
-    .header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
-    .title { font-size: 14px; font-weight: 600; margin: 0; }
+    .header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 10px; }
+    .title { font-size: 14px; font-weight: 600; margin: 0; flex: 1 1 auto; min-width: 0; }
     .badge {
       font-size: 11px; padding: 1px 8px; border-radius: 8px;
       border: 1px solid var(--line); background: var(--panel);
@@ -46,27 +48,184 @@
     .badge.ok { color: var(--ok); }
     .badge.wait { color: var(--wait); }
     .badge.fail { color: var(--fail); }
+    .view-toggle {
+      display: inline-flex; border: 1px solid var(--line); border-radius: 8px;
+      overflow: hidden; background: var(--panel);
+    }
+    .toggle-btn {
+      font: inherit; font-size: 12px; padding: 2px 10px; border: 0;
+      background: transparent; color: var(--muted); cursor: pointer;
+    }
+    .toggle-btn[aria-pressed="true"] { background: var(--accent); color: #ffffff; }
+    .toggle-btn:focus-visible, .refresh-btn:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .refresh-btn {
+      margin-left: auto;
+      font: inherit;
+      font-size: 12px;
+      padding: 2px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--accent);
+      cursor: pointer;
+    }
+    .refresh-btn:hover { border-color: var(--accent); }
     .meta { margin-bottom: 10px; }
     .meta-line { color: var(--muted); font-size: 12px; }
     .heading {
       font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
       color: var(--muted); margin: 10px 0 4px;
     }
+    .board { min-width: 0; }
+    .map-svg { display: block; width: 100%; height: auto; }
+    .map-svg--wide { max-width: 520px; margin-left: auto; margin-right: auto; }
+    .now-line { color: var(--accent); font-size: 12px; margin: 0 0 8px; }
+    .map-contour { fill: none; stroke: var(--line); stroke-width: 0.7; opacity: 0.45; stroke-dasharray: 2 5; }
+    .map-edge {
+      fill: none; stroke: var(--spoke); stroke-width: var(--edge-w, 1.4px);
+      transition: stroke-width 0.4s ease;
+    }
+    .map-edge.is-highlight { stroke: var(--accent); }
+    .map-node-ring { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+    .map-node-core { fill: transparent; }
+    .map-node-icon {
+      fill: none; stroke: var(--muted); stroke-width: 1.3;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+    .map-station.st-active .map-node-icon,
+    .map-station.st-running .map-node-icon { stroke: var(--accent); }
+    .map-station.st-done .map-node-icon { stroke: var(--ok); }
+    .map-station.st-attention .map-node-icon,
+    .map-station.st-error .map-node-icon,
+    .map-station.st-denied .map-node-icon,
+    .map-station.st-partial .map-node-icon { stroke: var(--fail); }
+    .map-station.st-idle .map-node-icon,
+    .map-station.st-unknown .map-node-icon { stroke: var(--muted); }
+    .map-node-name, .map-node-status {
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      paint-order: stroke; stroke: var(--bg); stroke-width: 3.5px; stroke-linejoin: round;
+    }
+    .map-svg--wide .map-node-name { font-size: 11.5px; fill: var(--fg); }
+    .map-svg--wide .map-node-status { font-size: 9.5px; fill: var(--muted); }
+    .map-svg--wide .map-core-name { font-size: 14px; }
+    .map-svg--narrow .map-node-name { font-size: 12px; fill: var(--fg); }
+    .map-svg--narrow .map-node-status { font-size: 11px; fill: var(--muted); }
+    .map-station.st-active .map-node-ring,
+    .map-station.st-running .map-node-ring { stroke: var(--accent); }
+    .map-station.is-highlight .map-node-ring { stroke: var(--accent); }
+    .map-station.st-idle .map-node-ring { stroke: var(--muted); }
+    .map-station.st-done .map-node-ring { stroke: var(--ok); }
+    .map-station.st-attention .map-node-ring,
+    .map-station.st-error .map-node-ring,
+    .map-station.st-denied .map-node-ring,
+    .map-station.st-partial .map-node-ring { stroke: var(--fail); }
+    .map-station.st-unknown .map-node-ring { stroke: var(--muted); stroke-dasharray: 4 4; }
+    .map-station.st-unknown .map-node-core { fill: transparent; }
+    .map-station.st-active .map-node-status,
+    .map-station.st-running .map-node-status { fill: var(--accent); }
+    .map-station.st-done .map-node-status { fill: var(--ok); }
+    .map-station.st-attention .map-node-status,
+    .map-station.st-error .map-node-status,
+    .map-station.st-denied .map-node-status,
+    .map-station.st-partial .map-node-status { fill: var(--fail); }
+    /* Дыхание ядра — состояние «модель работает», переживает перерисовку. */
+    .map-station.is-working {
+      transform-box: fill-box; transform-origin: center;
+      animation: lm-core-breathe 2.4s ease-in-out infinite;
+    }
+    @keyframes lm-core-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+    .map-station.is-working .map-node-ring { animation: lm-core-glow 2.4s ease-in-out infinite; }
+    @keyframes lm-core-glow { 0%, 100% { stroke-opacity: 0.65; } 50% { stroke-opacity: 1; } }
+
+    /* Стрелки часов вокруг работающей станции. */
+    .map-clock {
+      fill: none; stroke: var(--accent); stroke-width: 1.2;
+      transform-box: fill-box; transform-origin: center;
+      animation-name: lm-spin; animation-timing-function: linear;
+      animation-iteration-count: infinite;
+    }
+    @keyframes lm-spin { to { transform: rotate(360deg); } }
+
+    /* Пульсы «туда/обратно»: летят от ядра к станции и но́зад. */
+    .map-pulse {
+      fill: var(--accent); stroke: none; opacity: 0;
+      animation-duration: 700ms; animation-timing-function: ease-in-out;
+      animation-fill-mode: forwards;
+    }
+    .map-pulse--error { fill: var(--fail); }
+    .map-pulse--out:not(.map-pulse--branch) { animation-name: lm-pulse-out-trunk; }
+    .map-pulse--out.map-pulse--branch { animation-name: lm-pulse-out-branch; }
+    .map-pulse--back:not(.map-pulse--branch) { animation-name: lm-pulse-back-trunk; }
+    .map-pulse--back.map-pulse--branch { animation-name: lm-pulse-back-branch; }
+    @keyframes lm-pulse-out-trunk {
+      0% { transform: translate(0, 0); opacity: 1; }
+      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
+    }
+    @keyframes lm-pulse-back-trunk {
+      0% { transform: translate(0, 0); opacity: 1; }
+      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
+    }
+    @keyframes lm-pulse-out-branch {
+      0% { transform: translate(0, 0); opacity: 1; }
+      55% { transform: translate(0, var(--dy)); opacity: 1; }
+      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
+    }
+    @keyframes lm-pulse-back-branch {
+      0% { transform: translate(0, 0); opacity: 1; }
+      55% { transform: translate(var(--dx), 0); opacity: 1; }
+      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
+    }
+
+    /* Кольцо «ответ готов». */
+    .map-answer-ring {
+      fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0;
+      transform-box: fill-box; transform-origin: center;
+      animation: lm-answer-ring 900ms ease-out forwards;
+    }
+    @keyframes lm-answer-ring {
+      0% { transform: scale(0.6); stroke-width: 2; opacity: 0.85; }
+      100% { transform: scale(2.6); stroke-width: 8; opacity: 0; }
+    }
+
+    /* Трасса маршрута: звено прорисовывается и гаснет по возрасту. */
+    .map-route-link {
+      fill: none; stroke: var(--accent); stroke-width: 0.8; opacity: 0.55;
+      stroke-dasharray: 100; stroke-dashoffset: 0;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .map-route-link { animation: lm-route-draw 400ms ease-out, lm-route-life 60s linear forwards; }
+    }
+    @keyframes lm-route-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+    @keyframes lm-route-life { 0% { opacity: 0.55; } 66.6% { opacity: 0.55; } 100% { opacity: 0; } }
+
+    .map-node-count, .map-node-alerts {
+      font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 10px;
+      fill: var(--accent);
+      paint-order: stroke; stroke: var(--bg); stroke-width: 3px;
+    }
+    .map-node-alerts { fill: var(--fail); }
+    .topology-note { color: var(--muted); font-size: 11px; margin: 6px 0 0; }
+    .state-note { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
     .row {
-      display: flex; gap: 8px; align-items: baseline;
+      display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
       padding: 3px 0; border-bottom: 1px solid var(--line);
     }
     .row:last-child { border-bottom: none; }
-    .row-label { flex: 1 1 auto; }
+    .row-label { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
     .row-time { color: var(--muted); font-variant-numeric: tabular-nums; }
     .row-status { flex: 0 0 auto; }
     .row.empty { color: var(--muted); }
-    .st-running { color: var(--accent); }
+    .st-running, .st-active { color: var(--accent); }
     .st-done { color: var(--ok); }
     .st-idle { color: var(--muted); }
-    .st-active { color: var(--accent); }
     .st-attention, .st-error, .st-denied, .st-partial { color: var(--fail); }
     .st-unknown { color: var(--muted); }
+    @media (max-width: 360px) {
+      #root { padding: 8px; }
+      .title { font-size: 13px; }
+    }
     @media (prefers-reduced-motion: reduce) {
       * { animation: none !important; transition: none !important; }
     }

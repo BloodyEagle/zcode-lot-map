@@ -79,6 +79,11 @@ export function bindFromCallMeta(meta: unknown): CallBinding {
   if (top !== ctx) {
     return { status: "failed", failReason: "conflicting-metadata" };
   }
+  // Обе формы присутствуют и уже прошли проверку типа выше; явное сужение
+  // нужно компилятору, а не  runtime (поведение не меняется).
+  if (!isNonEmptyString(top) || !isNonEmptyString(ctx)) {
+    return { status: "failed", failReason: "invalid-metadata-type" };
+  }
   // 5. Локальность: remote-вызов не является локальным чатом.
   const remote = meta.remote_session_id;
   if (isPresent(remote)) {

@@ -4,12 +4,12 @@
     {
       "name": "lot-map",
       "source": "./lot-map",
-      "version": "0.1.0",
+      "version": "0.3.2",
       "displayName": "lot-map",
-      "description": "Metadata of the current chat next to the chat. Spike: manual open, fixed snapshot, no model calls, no background reads.",
+      "description": "Metadata of the current chat next to the chat. Graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
       "displayName_i18n": { "ru": "lot-map" },
       "description_i18n": {
-        "ru": "Метаданные текущего чата рядом с чатом. Спайк: ручное открытие, фиксированный снимок, без обращений к модели и фоновых чтений."
+        "ru": "Метаданные текущего чата рядом с чатом. Графическая карта станций, снимок из read-only SQLite, без обращений к модели и фоновых чтений."
       },
       "category": "developer-tools"
     }

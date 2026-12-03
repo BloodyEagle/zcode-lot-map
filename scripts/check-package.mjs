@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Проверка собранного пакета перед установкой (шаг G1-подготовки).
-// Запуск: node scripts/check-package.mjs. Выход 1 — есть проблемы.
-import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+// Запуск: npm run check-package [-- <каталог marketplace>]. Выход 1 — есть проблемы.
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, existsSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findLeaks } from "./leak-guard.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const lock = JSON.parse(readFileSync(join(root, "contract.lock.json"), "utf8"));
-const pluginDir = join(root, "plugins", "lot-map");
+const licensePolicy = JSON.parse(readFileSync(join(root, "scripts", "package-licenses.json"), "utf8"));
+const marketplaceDir = resolve(process.argv[2] ?? join(root, "plugins"));
 const problems = [];
 const warnings = [];
 
@@ -16,13 +18,41 @@ function check(condition, message) {
   if (!condition) problems.push(message);
 }
 
+const required = new Set([
+  "marketplace.json",
+  "lot-map/.zcode-plugin/plugin.json",
+  "lot-map/README.md",
+  "lot-map/server/board-server.mjs",
+  "lot-map/ui/panel.html",
+  "lot-map/runtime/node.exe",
+  ...Object.keys(licensePolicy.files).map((file) => `lot-map/${file}`),
+]);
+const found = new Set();
+
+function scanTree(dir, prefix = "") {
+  for (const item of readdirSync(dir, { withFileTypes: true })) {
+    const path = `${prefix}${item.name}`;
+    if (item.isDirectory() && [...required].some((name) => name.startsWith(`${path}/`))) {
+      scanTree(join(dir, item.name), `${path}/`);
+    } else if (item.isFile() && required.has(path)) {
+      found.add(path);
+    } else {
+      problems.push(`unexpected package entry: ${path}`);
+    }
+  }
+}
+if (existsSync(marketplaceDir)) scanTree(marketplaceDir);
+for (const path of required) check(found.has(path), `missing ${path}`);
+const readText = (path) => readFileSync(join(marketplaceDir, path), "utf8");
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
 // 1. Манифест плагина.
-const manifestPath = join(pluginDir, ".zcode-plugin", "plugin.json");
-check(existsSync(manifestPath), "missing .zcode-plugin/plugin.json");
-if (existsSync(manifestPath)) {
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+const manifestPath = "lot-map/.zcode-plugin/plugin.json";
+const manifest = found.has(manifestPath) ? JSON.parse(readText(manifestPath)) : undefined;
+if (manifest !== undefined) {
   check(manifest.name === "lot-map", "manifest.name must be lot-map");
-  check(manifest.version === "0.1.0", "manifest.version must be 0.1.0");
+  check(typeof manifest.version === "string" && /^\d+\.\d+\.\d+$/.test(manifest.version),
+    "manifest.version must be a release version");
 
   const forbiddenKeys = ["skills", "commands", "hooks", "agents", "instructions"];
   for (const key of forbiddenKeys) {
@@ -49,75 +79,80 @@ if (existsSync(manifestPath)) {
 }
 
 // 2. Локальный marketplace.
-const marketplacePath = join(root, "plugins", "marketplace.json");
-const marketplace = JSON.parse(readFileSync(marketplacePath, "utf8"));
-const entry = (marketplace.plugins ?? []).find((item) => item.name === "lot-map");
-check(entry !== undefined, "marketplace entry lot-map missing");
-if (entry !== undefined) {
-  check(entry.source === "./lot-map", "marketplace entry source must be ./lot-map");
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  check(entry.version === manifest.version, "marketplace version must match the manifest");
+if (found.has("marketplace.json")) {
+  const marketplace = JSON.parse(readText("marketplace.json"));
+  const entry = (marketplace.plugins ?? []).find((item) => item.name === "lot-map");
+  check(entry !== undefined, "marketplace entry lot-map missing");
+  if (entry !== undefined) {
+    check(entry.source === "./lot-map", "marketplace entry source must be ./lot-map");
+    if (manifest !== undefined) {
+      check(entry.version === manifest.version, "marketplace version must match the manifest");
+    }
+  }
 }
 
 // 3. Артефакты сборки.
-const serverBundlePath = join(pluginDir, "server", "board-server.mjs");
-check(existsSync(serverBundlePath), "server/board-server.mjs missing — run scripts/build-spike.mjs");
-const panelPath = join(pluginDir, "ui", "panel.html");
-check(existsSync(panelPath), "ui/panel.html missing — run scripts/build-spike.mjs");
-if (existsSync(serverBundlePath)) {
-  const bundle = readFileSync(serverBundlePath, "utf8");
+const serverBundlePath = "lot-map/server/board-server.mjs";
+const panelPath = "lot-map/ui/panel.html";
+if (found.has(serverBundlePath)) {
+  const bundle = readText(serverBundlePath);
   check(bundle.includes("get_board"), "bundle must register get_board");
   check(bundle.includes(lock.resource.uri), "bundle must reference the panel resource URI");
   check(!bundle.includes("__PANEL_BUNDLE__"), "bundle must not contain the template placeholder");
+  if (manifest !== undefined) {
+    check(bundle.includes(`SERVER_VERSION = ${JSON.stringify(manifest.version)};`),
+      "server version must match the manifest (rebuild before staging)");
+  }
 }
 let panelBytes = 0;
-if (existsSync(panelPath)) {
-  panelBytes = statSync(panelPath).size;
-  check(panelBytes <= lock.limits.htmlResourceBytes, "panel.html exceeds the 4 MiB host limit");
-  check(!readFileSync(panelPath, "utf8").includes("__PANEL_BUNDLE__"), "panel.html still contains the template placeholder");
+if (found.has(panelPath)) {
+  const panel = readText(panelPath);
+  panelBytes = Buffer.byteLength(panel);
+  check(panelBytes <= lock.limits.htmlResourceBytes, "panel.html exceeds the 4 MiB package limit");
+  check(!panel.includes("__PANEL_BUNDLE__"), "panel.html still contains the template placeholder");
 }
 
-// 4. Поставляемый рантайм.
-const runtimeExe = join(pluginDir, "runtime", "node.exe");
-if (!existsSync(runtimeExe)) {
-  warnings.push("runtime/node.exe missing — run scripts/fetch-runtime.mjs before installing");
+// 4. Лицензии в готовом пакете. Нормализуются только окончания строк.
+for (const [file, expected] of Object.entries(licensePolicy.files)) {
+  const path = `lot-map/${file}`;
+  if (!found.has(path)) continue;
+  const text = readText(path).replaceAll("\r\n", "\n");
+  check(sha256(text) === expected, `incomplete or changed license text: ${path}`);
 }
 
-// 5. Канарки и leak-паттерны по текстовым артефактам пакета (fixtures не сканируются:
-//    invalid-фикстуры содержат канарки намеренно).
+// 5. Канарки и leak-паттерны по текстовым артефактам пакета.
 const textExtensions = new Set([".json", ".md", ".html", ".mjs", ".js", ".txt"]);
-const scanned = [];
-function scanTree(dir) {
-  for (const name of readdirSync(dir)) {
-    const fullPath = join(dir, name);
-    const stats = statSync(fullPath);
-    if (stats.isDirectory()) {
-      if (name === "runtime") continue;
-      scanTree(fullPath);
-      continue;
-    }
-    if (!textExtensions.has(name.slice(name.lastIndexOf(".")))) continue;
-    scanned.push(fullPath);
-  }
-}
-scanTree(join(root, "plugins"));
-for (const filePath of scanned) {
-  const text = readFileSync(filePath, "utf8");
+const paths = [...found].sort();
+const rows = [];
+for (const path of paths) {
+  const bytes = readFileSync(join(marketplaceDir, path));
+  rows.push([path, bytes.length, sha256(bytes)]);
+  if (path === "lot-map/runtime/node.exe") check(bytes.length > 0, "runtime/node.exe is empty");
+  if (!textExtensions.has(extname(path))) continue;
+  const text = bytes.toString("utf8");
   for (const canary of lock.canaries.values) {
-    if (text.includes(canary)) problems.push(`canary leaked into ${filePath.slice(root.length + 1)}: ${canary}`);
+    if (text.includes(canary)) problems.push(`canary leaked into ${path}: ${canary}`);
   }
-  for (const leak of findLeaks(text)) {
-    warnings.push(`leak-guard (${filePath.slice(root.length + 1)}): ${leak}`);
-  }
+  for (const leak of findLeaks(text)) warnings.push(`leak-guard (${path}): ${leak}`);
 }
+const pluginPrefix = "lot-map/";
+const pluginRows = rows.filter(([path]) => path.startsWith(pluginPrefix))
+  .map(([path, size, hash]) => [path.slice(pluginPrefix.length), size, hash]);
+const pluginBytes = pluginRows.reduce((total, [, size]) => total + size, 0);
+check(pluginBytes <= 100 * 1024 * 1024, "plugin exceeds the 100 MiB package limit");
 
-// 6. Отчёт.
-const rel = (p) => p.slice(root.length + 1);
-console.log(`checked files: ${scanned.map(rel).join(", ")}`);
+// 6. Отчёт. Пути сортируются, а SHA файлов считаются по исходным байтам.
 console.log(`panel.html: ${String(panelBytes)} bytes (limit ${String(lock.limits.htmlResourceBytes)})`);
+console.log(`lot-map: ${String(pluginBytes)} bytes`);
 for (const warning of warnings) console.log(`WARN: ${warning}`);
 if (problems.length > 0) {
   for (const problem of problems) console.log(`FAIL: ${problem}`);
   process.exit(1);
 }
+const manifestDigest = (entries) => sha256(`${entries.map((row) => JSON.stringify(row)).join("\n")}\n`);
+console.log(JSON.stringify({
+  pluginSha256: manifestDigest(pluginRows),
+  marketplaceSha256: manifestDigest(rows),
+  files: rows,
+}, null, 2));
 console.log("check-package: OK");

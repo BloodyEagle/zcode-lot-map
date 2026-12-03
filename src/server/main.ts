@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { buildBoardServer } from "./transport/server-factory";
-import { snapshotForBinding } from "./board/binding-snapshot";
+import { createSnapshotProvider } from "./board/board-snapshot-provider";
 
 // Точка входа stdio-сервера. В stdout — только протокол MCP; никаких логов.
 // initialize/discovery не трогают ничего, кроме регистраций ниже.
@@ -20,4 +20,4 @@ try {
   process.exit(1);
 }
 
-serveStdio(() => buildBoardServer(panelHtml, snapshotForBinding));
+serveStdio(() => buildBoardServer(panelHtml, createSnapshotProvider()));

@@ -3,14 +3,17 @@
 // Эмулирует wire хоста 4.0.0: initialize, tools/list, tools/call с _meta
 // (обе формы session_id, конфликт, отсутствие, неверный тип, remote, scope).
 // Запуск: node scripts/g2-binding-harness.mjs (после npm run build).
+// G6: node scripts/g2-binding-harness.mjs db=C:/t/<synth>/profile1/db.sqlite
+// — позитивные случаи против БД фикстур (сессии HA/HB из g4-synth-db).
 // Выход 0 — все проверки прошли; 1 — есть FAIL.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const serverPath = join(root, "plugins", "lot-map", "server", "board-server.mjs");
+const DEFAULT_SERVER_PATH = join(root, "plugins", "lot-map", "server", "board-server.mjs");
 
 const SESSION_A = "sess-chat-AAA-111";
 const SESSION_B = "sess-chat-BBB-222";
@@ -28,7 +31,30 @@ function check(id, ok, detail) {
 
 // --- транспорт ---
 
-const child = spawn(process.execPath, [serverPath], { stdio: ["pipe", "pipe", "pipe"] });
+// G6: сервер этапа 3+ гейтится профилем — после успешной привязки он читает
+// БД из окружения. Аргумент db=<путь к синтетической БД> передаёт путь
+// серверу через ZCODE_SESSION_DB_PATH (позитивные случаи получают привязку и
+// события из фикстур g4-synth-db: сессии HA/HB). Без db= позитивные случаи
+// отвечают unbound profile-unavailable — это ожидаемо, не дефект сервера.
+const dbPath = process.argv.slice(2).find((a) => a.startsWith("db="))?.slice(3);
+// server= — явный путь проверяемого бандла (QA-прогоны на сверенном кандидате);
+// без него — plugins/lot-map/server/board-server.mjs.
+const serverArg = process.argv.slice(2).find((a) => a.startsWith("server="))?.slice(7);
+if (serverArg !== undefined) {
+  const resolvedServer = isAbsolute(serverArg) ? serverArg : resolve(root, serverArg);
+  if (!existsSync(resolvedServer) || !statSync(resolvedServer).isFile()) {
+    console.error(`server path does not exist or is not a file: ${resolvedServer}`);
+    process.exit(1);
+  }
+}
+const serverPath = serverArg === undefined
+  ? DEFAULT_SERVER_PATH
+  : (isAbsolute(serverArg) ? serverArg : resolve(root, serverArg));
+
+const child = spawn(process.execPath, [serverPath], {
+  stdio: ["pipe", "pipe", "pipe"],
+  ...(dbPath === undefined ? {} : { env: { ...process.env, ZCODE_SESSION_DB_PATH: dbPath } }),
+});
 let stderrText = "";
 child.stderr.on("data", (chunk) => {
   stderrText += chunk.toString("utf8");
@@ -95,7 +121,7 @@ try {
   });
   check(
     "h-init",
-    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === "0.1.0",
+    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === "0.3.2",
     `serverInfo=${JSON.stringify(initResult.result?.serverInfo)}`,
   );
   const caps = initResult.result?.capabilities ?? {};

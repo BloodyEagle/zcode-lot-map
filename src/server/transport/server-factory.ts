@@ -16,8 +16,8 @@ import type { BoardSnapshotV1 } from "../../contracts/board-snapshot";
 import { bindFromCallMeta, type CallBinding } from "../binding/bind-from-call-meta";
 
 /**
- * Поставщик снимка: на каждый tools/call — своя привязка из _meta запроса.
- * Спайк — фикстура по привязке; этап 3 заменит чтением SQLite.
+ * Поставщик снимка: на каждый tools/call — своя привязка из _meta запроса и
+ * чтение SQLite профиля (этап 3); initialize/discovery БД не открывают.
  */
 export type SnapshotProvider = (binding: CallBinding) => BoardSnapshotV1;
 

@@ -1,9 +1,9 @@
 {
   "name": "lot-map",
-  "version": "0.1.0",
-  "description": "Metadata of the current chat next to the chat. Spike: manual open, fixed snapshot, no model calls, no background reads.",
+  "version": "0.3.2",
+  "description": "Metadata of the current chat next to the chat. Manual open, graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
   "description_i18n": {
-    "ru": "Метаданные текущего чата рядом с чатом. Спайк: ручное открытие, фиксированный снимок, без обращений к модели и фоновых чтений."
+    "ru": "Метаданные текущего чата рядом с чатом. Ручное открытие, графическая карта станций, снимок из read-only SQLite, без обращений к модели и фоновых чтений."
   },
   "author": {
     "name": "lot-map port"
@@ -13,14 +13,26 @@
       "type": "stdio",
       "command": "${ZCODE_PLUGIN_ROOT}/runtime/node.exe",
       "args": ["${ZCODE_PLUGIN_ROOT}/server/board-server.mjs"],
-      "cwd": "${ZCODE_PLUGIN_ROOT}"
+      "cwd": "${ZCODE_PLUGIN_ROOT}",
+      "env": {
+        "ZCODE_SESSION_DB_PATH": "${user_config.sessionDbPath}"
+      }
+    }
+  },
+  "userConfig": {
+    "sessionDbPath": {
+      "type": "string",
+      "title": "Session DB path",
+      "description": "Full path to the profile session database (SQLite file, e.g. <profile>\\.zcode\\cli\\db\\db.sqlite). Read-only access. Without a confirmed path the panel shows no data.",
+      "default": ""
     }
   },
   "ui": {
     "surfaces": [
       {
         "id": "board",
-        "title": { "en": "Chat map (spike)", "ru": "Карта чата (спайк)" },
+        "title": { "en-US": "Chat map", "ru-RU": "Карта чата" },
+        "icon": "map",
         "server": "board",
         "resourceUri": "ui://lot-map/panel.html",
         "availability": "session"
