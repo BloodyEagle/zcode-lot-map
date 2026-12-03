@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "epoch": "epoch-retry-fixed",
+  "revision": 8,
+  "mode": "current",
+  "availability": "ok",
+  "bind": { "status": "ok" },
+  "coverage": {
+    "eventsLimit": 200,
+    "truncatedEvents": false,
+    "windowFrom": null,
+    "windowTo": null
+  },
+  "stations": [
+    { "id": "you", "status": "idle", "lastActivityAt": "2026-11-28T13:00:00.000Z" },
+    { "id": "model", "status": "idle", "lastActivityAt": "2026-11-28T13:00:35.000Z" },
+    { "id": "shell", "status": "unknown", "lastActivityAt": null },
+    { "id": "files", "status": "unknown", "lastActivityAt": null },
+    { "id": "browser", "status": "unknown", "lastActivityAt": null },
+    { "id": "network", "status": "unknown", "lastActivityAt": null },
+    { "id": "memory", "status": "unknown", "lastActivityAt": null },
+    { "id": "skills", "status": "unknown", "lastActivityAt": null },
+    { "id": "agents", "status": "unknown", "lastActivityAt": null },
+    { "id": "other", "status": "unknown", "lastActivityAt": null }
+  ],
+  "events": [
+    {
+      "key": "evt-retry-001-attempt",
+      "kind": "modelTurn",
+      "station": "model",
+      "labelKey": "station.model",
+      "status": "error",
+      "startedAt": "2026-11-28T13:00:00.000Z",
+      "endedAt": "2026-11-28T13:00:10.000Z"
+    },
+    {
+      "key": "evt-retry-002-final",
+      "kind": "modelTurn",
+      "station": "model",
+      "labelKey": "station.model",
+      "status": "done",
+      "startedAt": "2026-11-28T13:00:11.000Z",
+      "endedAt": "2026-11-28T13:00:35.000Z"
+    }
+  ],
+  "ring": null
+}

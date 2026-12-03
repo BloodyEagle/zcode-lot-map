@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "epoch": "epoch-conflict-fixed",
+  "revision": 5,
+  "mode": "current",
+  "availability": "ok",
+  "bind": { "status": "ok" },
+  "coverage": {
+    "eventsLimit": 200,
+    "truncatedEvents": false,
+    "windowFrom": null,
+    "windowTo": null
+  },
+  "stations": [
+    { "id": "you", "status": "unknown", "lastActivityAt": null },
+    { "id": "model", "status": "unknown", "lastActivityAt": null },
+    { "id": "shell", "status": "idle", "lastActivityAt": "2026-11-28T12:00:05.000Z" },
+    { "id": "files", "status": "unknown", "lastActivityAt": null },
+    { "id": "browser", "status": "unknown", "lastActivityAt": null },
+    { "id": "network", "status": "unknown", "lastActivityAt": null },
+    { "id": "memory", "status": "unknown", "lastActivityAt": null },
+    { "id": "skills", "status": "unknown", "lastActivityAt": null },
+    { "id": "agents", "status": "unknown", "lastActivityAt": null },
+    { "id": "other", "status": "unknown", "lastActivityAt": null }
+  ],
+  "events": [
+    {
+      "key": "evt-conflict-001-bash",
+      "kind": "toolCall",
+      "station": "shell",
+      "labelKey": "tool.bash",
+      "status": "done",
+      "startedAt": "2026-11-28T12:00:00.000Z",
+      "endedAt": "2026-11-28T12:00:05.000Z"
+    }
+  ],
+  "ring": null
+}

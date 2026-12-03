@@ -1,0 +1,164 @@
+{
+  "$comment": "Локфайл интегратора: контракт данных lot-map. Меняется только интегратором после согласования с потребителями (план §2). Источник истины для перечислений и правил; код в src/contracts/ обязан ему соответствовать (zod-guard и фикстуры выводятся отсюда).",
+  "lock": {
+    "name": "lot-map contract lock",
+    "stage": "0-1",
+    "createdAt": "2026-11-28",
+    "dtoVersion": "lot-map.board-snapshot/1"
+  },
+  "dto": {
+    "name": "BoardSnapshotV1",
+    "schemaVersion": 1,
+    "topLevelFields": [
+      "schemaVersion",
+      "epoch",
+      "revision",
+      "mode",
+      "availability",
+      "bind",
+      "degrade (optional)",
+      "coverage",
+      "stations",
+      "events",
+      "ring (nullable)"
+    ],
+    "eventFields": [
+      "key",
+      "kind",
+      "station",
+      "labelKey",
+      "status",
+      "startedAt",
+      "endedAt",
+      "aggregates (optional)"
+    ],
+    "forbiddenContent": [
+      "внутренние UUID",
+      "directory",
+      "тексты промптов и ответов",
+      "произвольные имена MCP-серверов",
+      "ошибки и их тексты",
+      "аргументы инструментов",
+      "raw имена инструментов (только через закрытый перечень labelKey)"
+    ]
+  },
+  "enums": {
+    "mode": ["current", "selected", "unbound"],
+    "availability": ["ok", "busy", "unavailable", "stale"],
+    "bindStatus": ["ok", "waiting", "failed"],
+    "bindFailReason": [
+      "no-call-metadata",
+      "conflicting-metadata",
+      "invalid-metadata-type",
+      "unsupported-host",
+      "not-local",
+      "ownership-unproven",
+      "profile-unavailable"
+    ],
+    "degradationCode": ["db-busy", "db-unavailable", "schema-unsupported", "read-failed"],
+    "stationId": ["you", "model", "shell", "files", "browser", "network", "memory", "skills", "agents", "other"],
+    "stationStatus": ["idle", "active", "attention", "unknown"],
+    "eventKind": ["userMessage", "modelTurn", "toolCall", "childSession"],
+    "eventStatus": ["running", "done", "error", "denied", "partial", "unknown"],
+    "labelKey": [
+      "station.you",
+      "station.model",
+      "station.shell",
+      "station.files",
+      "station.browser",
+      "station.network",
+      "station.memory",
+      "station.skills",
+      "station.agents",
+      "station.other",
+      "tool.bash",
+      "tool.file-read",
+      "tool.file-write",
+      "tool.file-edit",
+      "tool.file-search",
+      "tool.agent",
+      "tool.web-fetch",
+      "tool.web-search",
+      "tool.memory",
+      "tool.skill"
+    ]
+  },
+  "stationOrder": ["you", "model", "shell", "files", "browser", "network", "memory", "skills", "agents", "other"],
+  "patterns": {
+    "eventKey": "^[A-Za-z0-9._:-]{1,64}$",
+    "epoch": "^[A-Za-z0-9._:-]{1,64}$",
+    "time": "ISO-8601 UTC, пример 2026-11-28T09:00:00.000Z"
+  },
+  "rules": [
+    "неизвестное имя инструмента -> station=other, labelKey=station.other; произвольная строка не становится подписью",
+    "нет данных -> unknown, а не ноль (станции, статусы, кольцо)",
+    "конфликт статусов (part running vs tool_usage terminal): terminal-статус (done/error/denied) сильнее running; переход terminal->running не считается обычным переходом",
+    "права (denied) и инструментальная ошибка (error) — разные состояния",
+    "нет доказательства окончания -> статус unknown и «последняя наблюдаемая активность», не «работает/завис»",
+    "durationMs берётся только когда обе границы времени из одного проверенного источника; иначе агрегат отсутствует",
+    "кольцо: status unknown запрещает numerator/denominator; measured требует оба; нулевое заполнение вместо отсутствия данных запрещено",
+    "revision монотонен внутри epoch; смена привязки/замена БД -> новый epoch и revision=0; время чтения не участвует в сравнении ревизий",
+    "events упорядочены хронологически по (startedAt ?? endedAt); ключи уникальны внутри epoch",
+    "снимок содержит ровно 10 станций в каноническом порядке stationOrder",
+    "mode=unbound запрещает bind.status=ok; mode=current|selected требует bind.status=ok",
+    "собственная служебная активность плагина не отображается и не создаёт новую ревизию"
+  ],
+  "rpc": {
+    "get_board": {
+      "visibility": ["app"],
+      "visibilityNote": "строго [\"app\"]; пропуск/опечатка открывает default [\"model\",\"app\"] — проверять фактический wire-дескриптор (scripts/print-descriptor.mjs)",
+      "input": {},
+      "noInputSessionId": true,
+      "noPathsOrUrisInInput": true,
+      "result": "BoardSnapshotV1",
+      "authorizationNote": "контроль доступа — свойство маршрута хоста и сервера; stateKey/widget state/клиентский bound не считаются авторизацией"
+    }
+  },
+  "resource": {
+    "uri": "ui://lot-map/panel.html",
+    "mimeType": "text/html;profile=mcp-app",
+    "mimeTypeNote": "константа RESOURCE_MIME_TYPE из @modelcontextprotocol/ext-apps@2.0.4 (проверено в dist: value = text/html;profile=mcp-app)"
+  },
+  "surface": {
+    "id": "board",
+    "server": "board",
+    "availability": "session",
+    "manifestFields": ["id", "server", "resourceUri", "availability"]
+  },
+  "baseline": {
+    "host": "ZCode Desktop 4.0.0 (appVersion 4.0.0, buildCommitId 3bc8a247, installed build 4.0.0.10870)",
+    "os": "Windows 10 x64 (10.0.19045)",
+    "protocolNote": "базовая спецификация для этапа привязки — MCP spec 2025-11-25 (resources/subscribe контракт); фактическая версия согласуется при initialize",
+    "sdk": {
+      "@modelcontextprotocol/server": "2.4.0",
+      "@modelcontextprotocol/core": "2.4.0 (dependency сервера)",
+      "@modelcontextprotocol/ext-apps": "2.0.4",
+      "zod": "4.6.7",
+      "peerNote": "ext-apps@2.0.4 peerDeps: core/client/server ^2.0.0, zod ^4.2.0; engines node >=20"
+    },
+    "deliveredRuntime": {
+      "node": "v24.22.3",
+      "platform": "win-x64",
+      "source": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip",
+      "verifiedBy": "SHASUMS256.txt (sha256) — проверяет scripts/fetch-runtime.mjs",
+      "sqliteNote": "node:sqlite стабилен в ветке 24; JSON-функции SQLite проверяются в этапе 3"
+    }
+  },
+  "limits": {
+    "htmlResourceBytes": 4194304,
+    "resourceReadDecodedBytes": 8388608,
+    "maxEventsPerSnapshot": 500,
+    "eventAggregateDurationMaxMs": 86400000
+  },
+  "canaries": {
+    "purpose": "контрольные строки в запрещённых полях invalid-фикстур; в ответах, DOM, ошибках, логах и ресурсах их быть не должно (проверяет scripts/check-package.mjs по plugins/)",
+    "values": [
+      "CANARY-SESSION-UUID",
+      "a1b2c3d4-11aa-22bb-33cc-44dd55ee66ff",
+      "CANARY-DIRECTORY",
+      "CANARY-PROMPT-TEXT",
+      "CANARY-TOOL-ARGUMENTS",
+      "CANARY-MCP-SERVER-NAME"
+    ]
+  }
+}

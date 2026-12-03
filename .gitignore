@@ -1,0 +1,28 @@
+node_modules/
+graph-deps.json
+.graph-deps-cache.json
+.kilo-edit-body.txt
+
+# Поставляемый рантайм скачивается скриптом, в исходники не входит
+plugins/lot-map/runtime/
+
+# Артефакты сборки воспроизводятся из исходников
+/plugins/lot-map/server/
+/plugins/lot-map/ui/
+
+# Локальная память агента, конфигурация и данные тестовых профилей
+.megamemory/
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+model-io-*.jsonl
+
+# Локальные исследования содержат агрегаты реального профиля
+/plan/lot-map-zcode-port-analysis.md
+/plan/lot-map-zcode-port-audit.md
+/plan/lot-map-zcode-port-verification.md

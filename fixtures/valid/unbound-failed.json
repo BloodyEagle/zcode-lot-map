@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "epoch": "epoch-unbound-failed-fixed",
+  "revision": 0,
+  "mode": "unbound",
+  "availability": "ok",
+  "bind": { "status": "failed", "failReason": "no-call-metadata" },
+  "coverage": {
+    "eventsLimit": 200,
+    "truncatedEvents": false,
+    "windowFrom": null,
+    "windowTo": null
+  },
+  "stations": [
+    { "id": "you", "status": "unknown", "lastActivityAt": null },
+    { "id": "model", "status": "unknown", "lastActivityAt": null },
+    { "id": "shell", "status": "unknown", "lastActivityAt": null },
+    { "id": "files", "status": "unknown", "lastActivityAt": null },
+    { "id": "browser", "status": "unknown", "lastActivityAt": null },
+    { "id": "network", "status": "unknown", "lastActivityAt": null },
+    { "id": "memory", "status": "unknown", "lastActivityAt": null },
+    { "id": "skills", "status": "unknown", "lastActivityAt": null },
+    { "id": "agents", "status": "unknown", "lastActivityAt": null },
+    { "id": "other", "status": "unknown", "lastActivityAt": null }
+  ],
+  "events": [],
+  "ring": null
+}

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "epoch": "epoch-unknown-tool-fixed",
+  "revision": 9,
+  "mode": "current",
+  "availability": "ok",
+  "bind": { "status": "ok" },
+  "coverage": {
+    "eventsLimit": 200,
+    "truncatedEvents": false,
+    "windowFrom": null,
+    "windowTo": null
+  },
+  "stations": [
+    { "id": "you", "status": "unknown", "lastActivityAt": null },
+    { "id": "model", "status": "unknown", "lastActivityAt": null },
+    { "id": "shell", "status": "unknown", "lastActivityAt": null },
+    { "id": "files", "status": "unknown", "lastActivityAt": null },
+    { "id": "browser", "status": "unknown", "lastActivityAt": null },
+    { "id": "network", "status": "unknown", "lastActivityAt": null },
+    { "id": "memory", "status": "unknown", "lastActivityAt": null },
+    { "id": "skills", "status": "unknown", "lastActivityAt": null },
+    { "id": "agents", "status": "unknown", "lastActivityAt": null },
+    { "id": "other", "status": "idle", "lastActivityAt": "2026-11-28T12:10:00.000Z" }
+  ],
+  "events": [
+    {
+      "key": "evt-unknown-001",
+      "kind": "toolCall",
+      "station": "other",
+      "labelKey": "station.other",
+      "status": "done",
+      "startedAt": "2026-11-28T12:10:00.000Z",
+      "endedAt": "2026-11-28T12:10:00.000Z"
+    }
+  ],
+  "ring": null
+}
