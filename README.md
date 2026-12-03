@@ -10,10 +10,13 @@
 обновлений (G5) работают на реальных данных только для чтения. Текущий этап —
 графическая карта станций (план §7): SVG-карта как основной вид, лента событий,
 переключение «Карта / Список», расширенная классификация инструментов.
-Текущий кандидат — `0.3.3` (компактная радиальная карта от 400 px и измеренное
-кольцо контекста): локальная сборка, публичный релиз по нему не объявлен.
-Опубликованный релиз — [v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2)
-с архивом `lot-map-0.3.2-windows-x64.zip` и `SHA256SUMS.txt`.
+Опубликованный релиз — [v0.3.3](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.3)
+с архивом `lot-map-0.3.3-windows-x64.zip` и `SHA256SUMS.txt`: компактная
+радиальная карта от 400 px и измеренное кольцо контекста. Предыдущая версия —
+[v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2).
+В сайдбаре Desktop панель имеет ширину около 405 px — по умолчанию видна
+компактная радиальная карта «модель в центре» (400–639 px); от 640 px — широкая,
+ниже 400 px — узкая.
 
 ### Кольцо контекста — приближение
 
@@ -50,9 +53,9 @@ npm run print-descriptor
 ## Установка
 
 Готовый пакет публикуется в релизе
-[v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2):
+[v0.3.3](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.3):
 
-1. Скачать `lot-map-0.3.2-windows-x64.zip` и `SHA256SUMS.txt` со страницы релиза.
+1. Скачать `lot-map-0.3.3-windows-x64.zip` и `SHA256SUMS.txt` со страницы релиза.
 2. Сверить SHA-256 архива с `SHA256SUMS.txt`.
 3. Распаковать архив; корень маркетплейса — каталог с `marketplace.json`.
 4. Добавить этот корень через UI (Plugin Marketplace → Marketplace sources), затем Install/Update для `lot-map`.
