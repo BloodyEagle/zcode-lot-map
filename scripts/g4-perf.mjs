@@ -3,7 +3,9 @@
 // синтетической БД (план §6: LIMIT ограничивает ответ, а не скан/сортировку).
 // Запросы повторяют тексты src/server/db/read-session.ts — при изменении
 // адаптера синхронизировать вручную.
-// Запуск: node scripts/g4-perf.mjs db=C:/t/g4synth/big/db.sqlite [runs=30]
+// Запуск: node scripts/g4-perf.mjs db=C:/t/g4synth/big/db.sqlite [manifest=<путь>] [runs=30]
+// manifest= указывает manifest.json явно; без него он ищется рядом с db=
+// (родитель каталога db=) — отсутствие файла должно давать падение, а не подстановку.
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -59,7 +61,7 @@ const queries = {
     bind: [sessionId, ...ownToolNames],
   },
   ring_last_main_turn: {
-    sql: "SELECT input_tokens, provider_id, model_id, mode FROM model_usage WHERE session_id = ? AND query_source = 'main_turn' AND status = 'completed' ORDER BY started_at DESC LIMIT 1",
+    sql: "SELECT input_tokens FROM model_usage WHERE session_id = ? AND query_source = 'main_turn' AND status = 'completed' ORDER BY started_at DESC LIMIT 1",
     bind: [sessionId],
   },
 };

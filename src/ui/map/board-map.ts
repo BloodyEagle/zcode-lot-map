@@ -7,8 +7,9 @@ import type { BoardSnapshotV1, EventStatus, StationId, StationStatus } from "../
  * Линия на карте — статическая топология станций; пульс включается только для
  * станции с новым событием/сменой состояния в новой ревизии той же epoch.
  *
- * Две компоновки: широкая («Модель» в центре, станции по эллипсу вокруг неё) и
- * узкая (вертикальная магистраль, станции поочерёдно слева и справа). Выбор —
+ * Три компоновки: широкая («Модель» в центре, станции по эллипсу вокруг неё),
+ * компактная (та же радиальная схема, уменьшенная под реальный сайдбар 400–639 px)
+ * и узкая (вертикальная магистраль, станции поочерёдно слева и справа). Выбор —
  * по фактической ширине окна в момент рендера; узкая компоновка рисуется в
  * масштабе 1:1 (ширина viewBox = окну).
  */
@@ -17,11 +18,15 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Ширина окна, начиная с которой используется широкая компоновка. */
 export const WIDE_BREAKPOINT_PX = 640;
+/** Ширина окна, начиная с которой — компактная радиальная компоновка. */
+export const COMPACT_BREAKPOINT_PX = 400;
 
-export type MapLayout = "wide" | "narrow";
+export type MapLayout = "wide" | "compact" | "narrow";
 
 export function resolveMapLayout(width: number): MapLayout {
-  return width >= WIDE_BREAKPOINT_PX ? "wide" : "narrow";
+  if (width >= WIDE_BREAKPOINT_PX) return "wide";
+  if (width >= COMPACT_BREAKPOINT_PX) return "compact";
+  return "narrow";
 }
 
 const WIDE_VIEWBOX = { width: 460, height: 430 } as const;
@@ -54,6 +59,31 @@ function widePositions(): Record<StationId, Point> {
     positions[id] = {
       x: round1(WIDE_CENTER.x + WIDE_RX * Math.sin(angle)),
       y: round1(WIDE_CENTER.y - WIDE_RY * Math.cos(angle)),
+    };
+  });
+  return positions;
+}
+
+/**
+ * Компактная радиальная компоновка (400–639 px): та же схема «Модель в центре»,
+ * уменьшенная под реальный сайдбар. viewBox не шире 400, узлы и ядро меньше,
+ * двухстрочные подписи помещаются внутрь viewBox и не задевают чужие узлы.
+ */
+const COMPACT_VIEWBOX = { width: 400, height: 344 } as const;
+const COMPACT_CENTER = { x: 200, y: 172 };
+const COMPACT_RX = 136;
+const COMPACT_RY = 124;
+const COMPACT_NODE_RADIUS = 15;
+const COMPACT_CORE_RADIUS = 30;
+
+function compactPositions(): Record<StationId, Point> {
+  const positions = { model: { ...COMPACT_CENTER } } as Record<StationId, Point>;
+  const step = (2 * Math.PI) / RADIAL_STATIONS.length;
+  RADIAL_STATIONS.forEach((id, index) => {
+    const angle = index * step;
+    positions[id] = {
+      x: round1(COMPACT_CENTER.x + COMPACT_RX * Math.sin(angle)),
+      y: round1(COMPACT_CENTER.y - COMPACT_RY * Math.cos(angle)),
     };
   });
   return positions;
@@ -156,6 +186,11 @@ export interface MapRenderOptions {
   readonly width: number;
   /** «Сейчас» для стрелок часов и гашения трассы маршрута. */
   readonly nowMs: number;
+  /**
+   * Доля заполнения кольца контекста (min(N/D, 1)); null — кольцо не рисуем.
+   * Только измеренное кольцо: «нет данных» не превращается в нулевую дугу.
+   */
+  readonly ringFraction: number | null;
 }
 
 function setAttrs(node: SVGElement, attrs: Readonly<Record<string, string>>): void {
@@ -264,7 +299,7 @@ export function computeMotion(
 
 /** Собирает SVG-карту из снимка. Текст — только из закрытых словарей подписей. */
 export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOptions): SVGSVGElement {
-  const { strings, motion, answerRing, reducedMotion, layout, width, nowMs } = options;
+  const { strings, motion, answerRing, reducedMotion, layout, width, nowMs, ringFraction } = options;
   const statusById = new Map(snapshot.stations.map((station) => [station.id, station.status]));
   // Состояние узла — по последнему наблюдённому событию станции (события в
   // снимке хронологические); без событий — «нет данных», а не «покой».
@@ -331,12 +366,18 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
   };
 
   const positions: Record<StationId, NodePoint> =
-    layout === "wide" ? widePositions() : narrowPositions(width);
-  const radius = layout === "wide" ? WIDE_NODE_RADIUS : NARROW_NODE_RADIUS;
+    layout === "wide"
+      ? widePositions()
+      : layout === "compact"
+        ? compactPositions()
+        : narrowPositions(width);
+  const radius = layout === "wide" ? WIDE_NODE_RADIUS : layout === "compact" ? COMPACT_NODE_RADIUS : NARROW_NODE_RADIUS;
   const viewBox =
     layout === "wide"
       ? `0 0 ${String(WIDE_VIEWBOX.width)} ${String(WIDE_VIEWBOX.height)}`
-      : `0 0 ${String(width)} ${String(narrowHeight())}`;
+      : layout === "compact"
+        ? `0 0 ${String(COMPACT_VIEWBOX.width)} ${String(COMPACT_VIEWBOX.height)}`
+        : `0 0 ${String(width)} ${String(narrowHeight())}`;
 
   const svg = document.createElementNS(SVG_NS, "svg") as SVGSVGElement;
   setAttrs(svg, {
@@ -346,15 +387,17 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     "aria-label": strings.mapLabel,
   });
 
-  if (layout === "wide") {
+  if (layout === "wide" || layout === "compact") {
     // Контуры вокруг сердцевины: пунктирные эллипсы, как на исходной карте.
+    const center = layout === "wide" ? WIDE_CENTER : COMPACT_CENTER;
+    const rings = layout === "wide" ? [[66, 62], [104, 97], [142, 132]] : [[50, 48], [80, 76], [110, 104]];
     const contours = svgEl("g", { class: "map-contours" });
-    for (const [rx, ry] of [[66, 62], [104, 97], [142, 132]] as const) {
+    for (const [rx, ry] of rings) {
       contours.append(
         svgEl("ellipse", {
           class: "map-contour",
-          cx: String(WIDE_CENTER.x),
-          cy: String(WIDE_CENTER.y),
+          cx: String(center.x),
+          cy: String(center.y),
           rx: String(rx),
           ry: String(ry),
         }),
@@ -400,7 +443,7 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
   for (const [from, to] of EDGE_PAIRS) {
     const active = changed !== null && edgeIsActive(from, to, changed);
     const d =
-      layout === "wide" ? straightPath(positions[from], positions[to]) : narrowEdgePath(from, to, positions);
+      layout === "narrow" ? narrowEdgePath(from, to, positions) : straightPath(positions[from], positions[to]);
     const wornWidth = round1(1.5 + (2.5 * Math.min(stationEventTotal[to], 40)) / 40);
     const edge = svgEl("path", {
       class: active ? "map-edge is-highlight" : "map-edge",
@@ -413,6 +456,24 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
   svg.append(edges);
 
   const corePosition = positions.model;
+
+  // Измеренное кольцо контекста: статичная тонкая дуга вокруг ядра (не анимация —
+  // prefers-reduced-motion её не убирает). Доля — min(N/D, 1); при «нет данных»
+  // дуги нет, чтобы нулевое заполнение не выдавалось за измерение.
+  if (ringFraction !== null && layout !== "narrow") {
+    const coreRadius = layout === "wide" ? WIDE_CORE_RADIUS : COMPACT_CORE_RADIUS;
+    const fraction = Math.min(Math.max(ringFraction, 0), 1);
+    const arc = svgEl("circle", {
+      class: "map-ring-arc",
+      cx: String(corePosition.x),
+      cy: String(corePosition.y),
+      r: String(coreRadius + 6),
+      pathLength: "100",
+      transform: `rotate(-90 ${String(corePosition.x)} ${String(corePosition.y)})`,
+    });
+    arc.setAttribute("style", `stroke-dasharray: ${String(round1(fraction * 100))} 100;`);
+    svg.append(arc);
+  }
 
   // Линейные иконки станций: одна-две фигуры, цвет контура берётся от класса
   // состояния узла (CSS), заливки нет.
@@ -502,9 +563,10 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
   for (const id of STATION_ORDER) {
     const status = statusById.get(id) ?? "unknown";
     const position = positions[id];
-    // В широкой компоновке «Модель» — сердцевина кольца, а не узел на нём.
-    const isCore = layout === "wide" && id === "model";
-    const nodeRadius = isCore ? WIDE_CORE_RADIUS : radius;
+    // В широкой и компактной компоновке «Модель» — сердцевина кольца, а не узел на нём.
+    const isCore = layout !== "narrow" && id === "model";
+    const coreRadius = layout === "wide" ? WIDE_CORE_RADIUS : COMPACT_CORE_RADIUS;
+    const nodeRadius = isCore ? coreRadius : radius;
     const isHighlight = changed !== null && changed.has(id);
     const groupClasses = [`map-station ${nodeStateClass(id, status)}`];
     if (isHighlight) groupClasses.push("is-highlight");
@@ -583,8 +645,9 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     }
 
     // Подписи: в широкой компоновке stationы подписаны под узлом (как в
-    // оригинале), сердцевина — внутри своего круга; в узкой — двухстрочная
-    // подпись центрируется у узла, чтобы длинный статус не обрезался краем.
+    // оригинале), сердцевина — внутри своего круга; в компактной и узкой —
+    // двухстрочная подпись центрируется у узла, чтобы длинный статус не обрезался
+    // краем viewBox и не задевал чужие узлы.
     let labelX: number;
     let labelAnchor: "start" | "middle" | "end";
     let nameY: number;
@@ -600,6 +663,9 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       if (layout === "wide") {
         nameY = position.y + nodeRadius + 15;
         statusY = position.y + nodeRadius + 29;
+      } else if (layout === "compact") {
+        nameY = position.y + nodeRadius + 13;
+        statusY = position.y + nodeRadius + 25;
       } else {
         nameY = position.y + nodeRadius + 14;
         statusY = position.y + nodeRadius + 27;
@@ -648,7 +714,13 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       class: "map-answer-ring",
       cx: String(corePosition.x),
       cy: String(corePosition.y),
-      r: String(layout === "wide" ? WIDE_CORE_RADIUS - 2 : NARROW_NODE_RADIUS + 4),
+      r: String(
+        layout === "wide"
+          ? WIDE_CORE_RADIUS - 2
+          : layout === "compact"
+            ? COMPACT_CORE_RADIUS - 2
+            : NARROW_NODE_RADIUS + 4,
+      ),
     });
     ring.addEventListener("animationend", () => ring.remove());
     effects.append(ring);

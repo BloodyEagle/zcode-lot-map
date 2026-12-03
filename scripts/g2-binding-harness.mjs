@@ -121,7 +121,7 @@ try {
   });
   check(
     "h-init",
-    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === "0.3.2",
+    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === "0.3.3",
     `serverInfo=${JSON.stringify(initResult.result?.serverInfo)}`,
   );
   const caps = initResult.result?.capabilities ?? {};

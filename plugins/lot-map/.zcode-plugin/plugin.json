@@ -1,6 +1,6 @@
 {
   "name": "lot-map",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Metadata of the current chat next to the chat. Manual open, graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
   "description_i18n": {
     "ru": "Метаданные текущего чата рядом с чатом. Ручное открытие, графическая карта станций, снимок из read-only SQLite, без обращений к модели и фоновых чтений."
@@ -15,7 +15,8 @@
       "args": ["${ZCODE_PLUGIN_ROOT}/server/board-server.mjs"],
       "cwd": "${ZCODE_PLUGIN_ROOT}",
       "env": {
-        "ZCODE_SESSION_DB_PATH": "${user_config.sessionDbPath}"
+        "ZCODE_SESSION_DB_PATH": "${user_config.sessionDbPath}",
+        "ZCODE_LOT_MAP_CONTEXT_WINDOW": "${user_config.contextWindow}"
       }
     }
   },
@@ -24,6 +25,12 @@
       "type": "string",
       "title": "Session DB path",
       "description": "Full path to the profile session database (SQLite file, e.g. <profile>\\.zcode\\cli\\db\\db.sqlite). Read-only access. Without a confirmed path the panel shows no data.",
+      "default": ""
+    },
+    "contextWindow": {
+      "type": "string",
+      "title": "Context window size",
+      "description": "Размер окна контекста вашей модели в токенах (например 200000). Пусто или не число — кольцо остаётся «нет данных».",
       "default": ""
     }
   },
