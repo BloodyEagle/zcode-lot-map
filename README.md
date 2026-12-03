@@ -12,6 +12,8 @@
 переключение «Карта / Список», расширенная классификация инструментов.
 Текущий кандидат — `0.3.2`: граница значка по сообщению пользователя
 (`kind=userMessage`), отдельное предложение «Обновить» в подсказке при отказе RPC.
+Опубликован релиз [v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2)
+с архивом `lot-map-0.3.2-windows-x64.zip` и `SHA256SUMS.txt`.
 [Сводка приёмки](docs/mvp-032-acceptance-summary.md) описывает проверку на Desktop
 и её ограничения.
 
@@ -40,11 +42,20 @@ npm run print-descriptor
 
 ## Установка
 
-Источник установки — корень утверждённого каталога кандидата с `marketplace.json`
-(например `<candidate-dir>\marketplace`), а не исходный
-`plugins/` и не подпапка `lot-map/`. Корень добавляется через UI
-(Plugin Marketplace → Marketplace sources), затем Install/Update для `lot-map`.
-Публичное распространение не объявляется.
+Готовый пакет публикуется в релизе
+[v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2):
+
+1. Скачать `lot-map-0.3.2-windows-x64.zip` и `SHA256SUMS.txt` со страницы релиза.
+2. Сверить SHA-256 архива с `SHA256SUMS.txt`.
+3. Распаковать архив; корень маркетплейса — каталог с `marketplace.json`.
+4. Добавить этот корень через UI (Plugin Marketplace → Marketplace sources), затем Install/Update для `lot-map`.
+5. В настройках плагина задать `sessionDbPath` — полный абсолютный путь к SQLite-базе сессий своего профиля (например `C:\<profile>\.zcode\cli\db\db.sqlite`).
+6. Открыть панель «Карта чата» рядом с сохранённым чатом.
+
+Локальная сборка — тот же путь для разработчика: источник установки берётся из
+каталога кандидата с `marketplace.json` (например `<candidate-dir>\marketplace`), а не
+исходного `plugins/` и не подпапки `lot-map/`. Порядок сборки — в «Команды» и
+[docs/g1-manual-checklist.md](docs/g1-manual-checklist.md).
 
 ## Границы (не входить без отдельного решения)
 
