@@ -31,3 +31,23 @@ export function resolveDbPath(env: NodeJS.ProcessEnv = process.env): ResolvedDbP
   }
   return null;
 }
+
+export type ResolvedContextWindow = {
+  readonly tokens: number;
+  readonly source: "env";
+};
+
+/**
+ * Размер окна контекста модели в токенах (0.3.3). Единственный источник —
+ * окружение серверного процесса: ZCODE_LOT_MAP_CONTEXT_WINDOW, тот же канал
+ * настройки плагина, что и ZCODE_SESSION_DB_PATH. Принимается только
+ * положительное целое; пустая строка, ноль, отрицательное и не-число → null,
+ * кольцо остаётся «нет данных» (нулевое заполнение не выдаём за измерение).
+ */
+export function resolveContextWindow(env: NodeJS.ProcessEnv = process.env): ResolvedContextWindow | null {
+  const value = env["ZCODE_LOT_MAP_CONTEXT_WINDOW"];
+  if (typeof value !== "string" || !/^\d+$/.test(value.trim())) return null;
+  const tokens = Number(value.trim());
+  if (!Number.isSafeInteger(tokens) || tokens <= 0) return null;
+  return { tokens, source: "env" };
+}

@@ -3,7 +3,9 @@
 // Проверяет адаптер SQLite и канонический снимок (этап 3, G4) на синтетике:
 // изоляция A/B одной БД, два профильных файла, объединение part/tool_usage,
 // отсутствующая/несовместимая БД, SQLITE_BUSY, WAL/SHM, канарки, окно/бюджет.
-// Требует: npm run build и node scripts/g4-synth-db.mjs out=<dir>.
+// Требует: npm run build и node scripts/g4-synth-db.mjs out=<dir> (фикстуры
+// пересоздаются только в новом каталоге или каталоге с маркером
+// .g4-synth-fixtures; посторонний непустой каталог даёт отказ генератора).
 // Запуск: node scripts/g4-adapter-checks.mjs out=C:/t/g4synth [server=<abs path>]
 // Выход 0 — все проверки прошли; 1 — есть FAIL.
 // Параметр server= задаёт проверяемый файл сервера явно (QA-прогоны на сверенном
@@ -407,6 +409,56 @@ try {
     `инициативных=${String(live.initiated.length)}, stderr=${String(live.stderr.length)} байт`);
 } finally {
   await closeServer(live);
+}
+
+// 1d. Кольцо контекста (0.3.3): знаменатель — окно из настройки, числитель —
+// input_tokens последнего завершённого main_turn. Без годающего окна или без
+// завершённого хода — unknown (нулевое заполнение недопустимо). Снимок собирает
+// сервер через parseBoardSnapshotV1, поэтому успешный ответ уже валиден; здесь
+// дополнительно проверяем форму кольца явно.
+const ringServer = await initServer({
+  ZCODE_SESSION_DB_PATH: DIRS.profile1,
+  ZCODE_LOT_MAP_CONTEXT_WINDOW: "200000",
+});
+try {
+  const ringMeasured = await ringServer.getBoard(A, "ring-measured");
+  check("ring-measured-values",
+    ringMeasured.snapshot?.ring?.status === "measured"
+      && ringMeasured.snapshot.ring.numerator === 12000
+      && ringMeasured.snapshot.ring.denominator === 200000,
+    `ring=${JSON.stringify(ringMeasured.snapshot?.ring)}`);
+  const ringNoTurn = await ringServer.getBoard(E, "ring-no-turn");
+  check("ring-no-completed-turn-unknown",
+    ringNoTurn.snapshot?.ring?.status === "unknown"
+      && ringNoTurn.snapshot.ring.numerator === undefined
+      && ringNoTurn.snapshot.ring.denominator === undefined,
+    `ring=${JSON.stringify(ringNoTurn.snapshot?.ring)}`);
+  const ringShapeOk = (snapshot) => {
+    const ring = snapshot?.ring;
+    if (ring === null || ring === undefined) return true;
+    if (ring.status === "unknown") {
+      return ring.numerator === undefined && ring.denominator === undefined;
+    }
+    return Number.isInteger(ring.numerator) && ring.numerator >= 0
+      && Number.isInteger(ring.denominator) && ring.denominator > 0;
+  };
+  check("ring-contract-shape", ringShapeOk(ringMeasured.snapshot) && ringShapeOk(ringNoTurn.snapshot),
+    "measured: целые N>=0, D>0; unknown: без чисел");
+} finally {
+  await closeServer(ringServer);
+}
+
+for (const [label, window] of [["unset", undefined], ["empty", ""], ["zero", "0"], ["negative", "-5"], ["not-a-number", "abc"]]) {
+  const envExtra = { ZCODE_SESSION_DB_PATH: DIRS.profile1 };
+  if (window !== undefined) envExtra.ZCODE_LOT_MAP_CONTEXT_WINDOW = window;
+  const server = await initServer(envExtra);
+  try {
+    const snap = await server.getBoard(A, `ring-window-${label}`);
+    check(`ring-window-${label}-unknown`, snap.snapshot?.ring?.status === "unknown",
+      `ring=${JSON.stringify(snap.snapshot?.ring)}`);
+  } finally {
+    await closeServer(server);
+  }
 }
 
 // 2. Два разных профильных файла: перекрёстных чтений нет.

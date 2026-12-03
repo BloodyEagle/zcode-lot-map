@@ -70,9 +70,6 @@ export type ToolUsageRow = {
 
 export type RingCandidate = {
   readonly inputTokens: number | null;
-  readonly providerId: string | null;
-  readonly modelId: string | null;
-  readonly mode: string | null;
 };
 
 /** Последняя незавершённая строка model_usage сессии (признак запроса в полёте). */
@@ -243,24 +240,20 @@ export function readSessionData(
       cancelledByUser: asNumber(row["cancelled_by_user"]),
     }));
 
-    // 5. Кольцо — необязательное: последний успешный основной запрос.
+    // 5. Кольцо — необязательное: последний завершённый основной запрос.
+    //    Читается только input_tokens; provider/model/mode не нужны и не читаются.
     let ringCandidate: RingCandidate | null = null;
     if (optional["model_usage.session_id"]) {
       const ringRow = db
         .prepare(
-          `SELECT input_tokens, provider_id, model_id, mode
+          `SELECT input_tokens
            FROM model_usage
            WHERE session_id = ? AND query_source = 'main_turn' AND status = 'completed'
            ORDER BY started_at DESC LIMIT 1`,
         )
         .get(sessionId) as Row | undefined;
       if (ringRow) {
-        ringCandidate = {
-          inputTokens: asNumber(ringRow["input_tokens"]),
-          providerId: asString(ringRow["provider_id"]),
-          modelId: asString(ringRow["model_id"]),
-          mode: asString(ringRow["mode"]),
-        };
+        ringCandidate = { inputTokens: asNumber(ringRow["input_tokens"]) };
       }
     }
 

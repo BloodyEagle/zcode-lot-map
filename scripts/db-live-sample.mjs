@@ -5,6 +5,8 @@
 // assistant-сообщения и число tool_usage в статусе running.
 // Никаких текстов, идентификаторов и путей в выводе нет.
 // Запуск: bun --install=force run scripts/db-live-sample.mjs <db.sqlite> <session-id> <out.jsonl>
+// Выходной файл не должен существовать: существующий файл не усекается, прогон
+// падает с явной ошибкой (F3).
 import { DatabaseSync } from "node:sqlite";
 import { appendFileSync, writeFileSync } from "node:fs";
 

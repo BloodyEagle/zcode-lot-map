@@ -2,13 +2,14 @@ import {
   STATION_ORDER,
   parseBoardSnapshotV1,
   type BoardEventV1,
+  type BoardRingV1,
   type BoardSnapshotV1,
   type EventStatus,
   type StationId,
 } from "../../contracts/board-snapshot";
 import type { CallBinding } from "../binding/bind-from-call-meta";
 import { epochForSessionId } from "../binding/bind-from-call-meta";
-import { resolveDbPath } from "../db/db-path";
+import { resolveContextWindow, resolveDbPath } from "../db/db-path";
 import { checkSchemaProjection, openReadonlyDb, toDbAccessError } from "../db/readonly-db";
 import { DEFAULT_LIMITS, readSessionData, type ReadLimits, type SessionWindowData } from "../db/read-session";
 import {
@@ -113,8 +114,23 @@ function degradedSnapshot(
   return parseBoardSnapshotV1({ ...content, revision: nextRevision(epoch, content) });
 }
 
-// --- сборка событий из окна данных ---
+/**
+ * Кольцо контекста: числитель — input_tokens последнего завершённого основного
+ * хода, знаменатель — окно модели из настройки. Это приближение индикатора
+ * хоста (не равно ему и обновляется только по завершённому ходу). Без хода или
+ * без годного окна — «нет данных»: нулевое заполнение недопустимо.
+ */
+function ringFrom(
+  candidate: SessionWindowData["ringCandidate"],
+  windowTokens: number | null,
+): BoardRingV1 {
+  if (candidate === null || windowTokens === null) return { status: "unknown" };
+  const numerator = candidate.inputTokens;
+  if (numerator === null || numerator < 0) return { status: "unknown" };
+  return { status: "measured", numerator, denominator: windowTokens };
+}
 
+// --- сборка событий из окна данных ---
 type Assembled = {
   readonly events: readonly BoardEventV1[];
   readonly sourceEventCount: number;
@@ -387,6 +403,12 @@ export interface SnapshotProviderOptions {
    * для фикстур (как ZCODE_LOT_MAP_SNAPSHOT_BYTES для бюджета).
    */
   readonly now?: () => number;
+  /**
+   * Окно контекста модели в токенах для измеренного кольца (0.3.3). По умолчанию
+   * — ZCODE_LOT_MAP_CONTEXT_WINDOW из окружения; null/негодное значение — кольцо
+   * «нет данных». Явный параметр (как now) нужен проверочным каналам.
+   */
+  readonly contextWindow?: number;
 }
 
 /** Часы по умолчанию: явный параметр, иначе фиксированная «сейчас» из окружения. */
@@ -411,6 +433,7 @@ interface OpenDb {
 export function createSnapshotProvider(options: SnapshotProviderOptions = {}): SnapshotProvider {
   const limits: SnapshotLimits = { ...DEFAULT_LIMITS, ...options.limits };
   const clock = options.now ?? defaultClock();
+  const contextWindow = options.contextWindow ?? resolveContextWindow()?.tokens ?? null;
   let opened: OpenDb | null = null;
   let openedPath: string | null = null;
 
@@ -494,7 +517,7 @@ export function createSnapshotProvider(options: SnapshotProviderOptions = {}): S
       },
       stations: buildStations(assembled.events),
       events: [...assembled.events],
-      ring: { status: "unknown" },
+      ring: ringFrom(data.ringCandidate, contextWindow),
     };
     const withRevision = trimToBudget(candidate, assembled.sourceEventCount, snapshotByteBudget());
     const snapshot: BoardSnapshotV1 = {

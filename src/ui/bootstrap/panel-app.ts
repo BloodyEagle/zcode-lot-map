@@ -194,6 +194,24 @@ const DEGRADE_LABELS_EN: Record<DegradationCode, string> = {
   "read-failed": "database read failed",
 };
 
+/** Процент заполнения кольца: целое, без округления вверх за пределы окна. */
+function ringPercent(numerator: number, denominator: number): number {
+  if (denominator <= 0) return 0;
+  return Math.min(100, Math.round((numerator / denominator) * 100));
+}
+
+/**
+ * Доля заполнения дуги карты: min(N/D, 1). Только измеренное кольцо с годным
+ * знаменателем; иначе null — дуга не рисуется («нет данных» ≠ нулевое кольцо).
+ */
+function ringFractionOf(snapshot: BoardSnapshotV1 | null): number | null {
+  const ring = snapshot?.ring;
+  if (ring === null || ring === undefined || ring.status !== "measured") return null;
+  if (typeof ring.numerator !== "number" || typeof ring.denominator !== "number") return null;
+  if (ring.denominator <= 0 || ring.numerator < 0) return null;
+  return Math.min(ring.numerator / ring.denominator, 1);
+}
+
 const TEXT_RU = {
   title: "lot-map — карта чата",
   statusReady: "готово",
@@ -225,7 +243,7 @@ const TEXT_RU = {
     `Показаны последние ${String(shown)} из ${String(total)} событий`,
   ringUnknown: "Кольцо: нет данных",
   ringMeasured: (numerator: number, denominator: number): string =>
-    `Кольцо: ${String(numerator)} / ${String(denominator)}`,
+    `Кольцо: ${String(numerator)} / ${String(denominator)} · ${String(ringPercent(numerator, denominator))}%`,
 } as const;
 
 const TEXT_EN = {
@@ -259,7 +277,7 @@ const TEXT_EN = {
     `Showing last ${String(shown)} of ${String(total)} events`,
   ringUnknown: "Ring: no data",
   ringMeasured: (numerator: number, denominator: number): string =>
-    `Ring: ${String(numerator)} / ${String(denominator)}`,
+    `Ring: ${String(numerator)} / ${String(denominator)} · ${String(ringPercent(numerator, denominator))}%`,
 } as const;
 
 const app = new App({ name: "lot-map panel", version: SERVER_VERSION }, {});
@@ -534,6 +552,7 @@ function render(): void {
     pendingMotion: pendingMotion !== null,
     answerRing: answerDue,
     layout,
+    ring: current?.ring?.status === "measured" ? [current.ring.numerator ?? null, current.ring.denominator ?? null] : null,
   });
   if (renderKey === lastRenderKey) return;
   lastRenderKey = renderKey;
@@ -727,6 +746,7 @@ function render(): void {
         layout,
         width,
         nowMs: Date.now(),
+        ringFraction: ringFractionOf(current),
       }),
     );
     board.append(el("p", "topology-note", t.topologyNote));

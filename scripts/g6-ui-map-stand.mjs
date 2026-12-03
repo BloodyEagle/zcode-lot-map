@@ -84,13 +84,13 @@ function host() {
     ev("k-other", "other", "station.other", "toolCall", "done", 10),
   ];
 
-  const snap = ({ epoch, revision, availability = "ok", events, statusById = NORMAL_STATION_STATUS, degrade = undefined }) => ({
+  const snap = ({ epoch, revision, availability = "ok", events, statusById = NORMAL_STATION_STATUS, degrade = undefined, ring = { status: "unknown" } }) => ({
     schemaVersion: 1, epoch, revision, mode: "current", availability,
     bind: { status: "ok" },
     ...(degrade === undefined ? {} : { degrade: { code: degrade } }),
     coverage: { eventsLimit: 500, truncatedEvents: false, windowFrom: null, windowTo: null },
     stations: stationRows(statusById),
-    ring: { status: "unknown" },
+    ring,
     events,
   });
 
@@ -110,7 +110,7 @@ function host() {
     return {
       ready: true,
       map: svg !== null,
-      layout: svg === null ? null : svg.classList.contains("map-svg--narrow") ? "narrow" : "wide",
+      layout: svg === null ? null : svg.classList.contains("map-svg--narrow") ? "narrow" : svg.classList.contains("map-svg--compact") ? "compact" : "wide",
       stations: node.querySelectorAll(".map-station").length,
       unknownStations: node.querySelectorAll(".map-station.st-unknown").length,
       statusTexts: [...node.querySelectorAll(".map-station .map-node-status")].map((el) => el.textContent.trim()),
@@ -126,6 +126,10 @@ function host() {
       rpcErrors,
       nowLine: node.querySelector(".now-line")?.textContent ?? null,
       workingCore: node.querySelector(".map-station[data-station='model'].is-working") !== null,
+      coreName: node.querySelector(".map-core-name") !== null,
+      ringArc: node.querySelectorAll(".map-ring-arc").length,
+      ringArcDasharray: node.querySelector(".map-ring-arc")?.style.getPropertyValue("stroke-dasharray") ?? null,
+      ringLine: [...node.querySelectorAll(".meta-line")].map((el) => el.textContent).find((text) => text.includes("Кольцо") || text.includes("Ring")) ?? null,
       pulseOut: node.querySelectorAll(".map-pulse--out").length,
       pulseBack: node.querySelectorAll(".map-pulse--back").length,
       pulseError: node.querySelectorAll(".map-pulse--error").length,
@@ -142,9 +146,11 @@ function host() {
       fontPx: names.length === 0 ? null : parseFloat(getComputedStyle(names[0]).fontSize),
       scrollWidth: node.documentElement.scrollWidth,
       innerWidth: node.defaultView.innerWidth,
+      innerHeight: node.defaultView.innerHeight,
       activeAction: node.activeElement?.getAttribute("data-action") ?? null,
       scrollY: node.defaultView.scrollY,
       labelEdgeOverlaps: labelEdgeOverlaps(node),
+      labelLabelOverlaps: labelLabelOverlaps(node),
       labelsInsideViewbox: labelsInsideViewbox(node),
       svgBottom: svg === null ? null : svg.getBoundingClientRect().bottom,
     };
@@ -222,6 +228,27 @@ function host() {
     });
     return [...pairs];
   };
+
+  // Попарные пересечения подписей: двухстрочные подписи компактной компоновки
+  // не должны наезжать друг на друга. Порог 0.5px снимает соприкосновжения
+  // границ getBoundingClientRect у соседних строк.
+  function labelLabelOverlaps(node) {
+    const rects = [...node.querySelectorAll(".map-node-name, .map-node-status")].map((el) => ({
+      text: el.textContent,
+      rect: el.getBoundingClientRect(),
+    }));
+    const hits = [];
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const a = rects[i].rect;
+        const b = rects[j].rect;
+        if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) {
+          hits.push(`${rects[i].text}|${rects[j].text}`);
+        }
+      }
+    }
+    return hits;
+  }
 
   function waitFor(read, description, timeout = 12000) {
     return new Promise((resolve, reject) => {
@@ -378,7 +405,7 @@ function host() {
   async function run() {
     if (![
       "map-normal", "map-new-revision", "map-model-turn", "map-recovery", "map-focus",
-      "map-narrow", "map-empty", "map-list",
+      "map-narrow", "map-empty", "map-list", "map-compact",
       "motion-pulse-out", "motion-pulse-back", "motion-answer-ring", "motion-breathing",
       "motion-worn-spokes", "motion-route", "motion-clocks", "motion-reduced-motion",
       "live-model-writing", "live-turn-ended", "badge-boundary", "refresh-manual",
@@ -406,14 +433,88 @@ function host() {
       assert("labels-clear-of-edges", state.labelEdgeOverlaps.length === 0, `overlaps=${state.labelEdgeOverlaps.join(",")}`);
       assert("labels-inside-viewbox", state.labelsInsideViewbox.length === 0, `outside=${state.labelsInsideViewbox.join(",")}`);
       if (state.layout === "wide") {
-        assert("wide-fits-viewport", state.svgBottom !== null && state.svgBottom <= state.innerWidth,
-          `svgBottom=${String(state.svgBottom)} innerHeight=${String(state.innerWidth)}`);
+        assert("wide-fits-viewport", state.svgBottom !== null && state.svgBottom <= state.innerHeight,
+          `svgBottom=${String(state.svgBottom)} innerHeight=${String(state.innerHeight)}`);
       }
       if (caseName === "map-narrow") {
         assert("narrow-no-horizontal-scroll", state.scrollWidth <= state.innerWidth, `scrollWidth=${state.scrollWidth} innerWidth=${state.innerWidth}`);
         assert("narrow-font-ge-11", state.fontPx !== null && state.fontPx >= 11, `fontPx=${state.fontPx}`);
         assert("narrow-layout", state.layout === "narrow", `layout=${state.layout}`);
       }
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "map-compact") {
+      // Компактная радиальная компоновка: ширина задаётся ?w= (400/405/480/639 —
+      // compact, 640+ — wide, менее 400 — narrow), ядро «Модель» обязательно,
+      // подписи внутри viewBox и не пересекаются. ring=measured добавляет
+      // измеренное кольцо (дуга + строка), ring=unknown — контроль без дуги.
+      const measured = params.get("ring") === "measured";
+      const ring = measured
+        ? { status: "measured", numerator: 12000, denominator: 200000 }
+        : { status: "unknown" };
+      const initial = snap({ epoch: "synthetic-map-compact", revision: 1, events: NORMAL_EVENTS, ring });
+      plan = [initial];
+      send(first.id, initial);
+      const expected = width >= 640 ? "wide" : width >= 400 ? "compact" : "narrow";
+      const state = await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "compact board");
+      assert("compact-layout-class", state.layout === expected, `w=${String(width)} layout=${state.layout} ожидание=${expected}`);
+      assert("compact-stations-10", state.stations === 10, `stations=${state.stations}`);
+      assert("compact-labels-inside-viewbox", state.labelsInsideViewbox.length === 0, `outside=${state.labelsInsideViewbox.join(",")}`);
+      assert("compact-labels-no-overlap", state.labelLabelOverlaps.length === 0, `overlaps=${state.labelLabelOverlaps.join(",")}`);
+      assert("compact-labels-clear-of-edges", state.labelEdgeOverlaps.length === 0, `overlaps=${state.labelEdgeOverlaps.join(",")}`);
+      if (state.layout !== "narrow") {
+        assert("compact-core-present", state.coreName, "ядро «Модель» подписано внутри круга");
+        assert("compact-fits-viewport", state.svgBottom !== null && state.svgBottom <= state.innerHeight,
+          `svgBottom=${String(state.svgBottom)} innerHeight=${String(state.innerHeight)}`);
+        assert("compact-ring-arc-only-when-measured", measured ? state.ringArc === 1 : state.ringArc === 0,
+          `ringArc=${String(state.ringArc)} measured=${String(measured)}`);
+        if (measured) {
+          assert("compact-ring-arc-fraction",
+            state.ringArcDasharray !== null && Math.abs(parseFloat(state.ringArcDasharray) - 6) < 0.05,
+            `dasharray=${String(state.ringArcDasharray)} (12000/200000 = 6%)`);
+          assert("compact-ring-line-percent",
+            state.ringLine !== null && state.ringLine.includes("12000 / 200000") && state.ringLine.includes("6%"),
+            `ringLine=${String(state.ringLine)}`);
+        } else {
+          assert("compact-ring-unknown-line",
+            state.ringLine !== null && (state.ringLine.includes("нет данных") || state.ringLine.includes("no data")),
+            `ringLine=${String(state.ringLine)}`);
+        }
+      }
+      // is-working на ядре: появляется при running модели и снимается после done.
+      // В узкой компоновке модель — обычный узел, поэтому проверка только для
+      // широкой/компактной. Базовый набор без работающих инструментов: признак
+      // должно переключать только ход модели.
+      if (state.layout !== "narrow") {
+        const base = NORMAL_EVENTS
+          .filter((event) => event.station !== "model")
+          .map((event) => (event.status === "running" ? { ...event, status: "done" } : event));
+        const running = ev("k-model-run", "model", "station.model", "modelTurn", "running", 12);
+        const finished = { ...running, status: "done" };
+        plan = [
+          snap({ epoch: "synthetic-map-compact-work", revision: 1, events: [...base, running], ring }),
+          snap({ epoch: "synthetic-map-compact-work", revision: 2, events: [...base, finished], ring }),
+        ];
+        const working = await waitFor(() => {
+          const s = boardState();
+          return s.ready && s.workingCore ? s : null;
+        }, "ядро работает в compact");
+        assert("compact-is-working-on", working.workingCore, "класс is-working на ядре при running модели");
+        const calm = await waitFor(() => {
+          const s = boardState();
+          return s.ready && !s.workingCore ? s : null;
+        }, "ядро перестало работать");
+        assert("compact-is-working-off", !calm.workingCore, "класс is-working снят после done");
+      }
+      // Переключение карта/список работает и в компактной компоновке.
+      doc().querySelector('[data-action="view-list"]').click();
+      const list = await waitFor(() => (boardState().ready && boardState().list ? boardState() : null), "compact list view");
+      assert("compact-list-toggle", list.list && !list.map, "список вместо карты");
+      doc().querySelector('[data-action="view-map"]').click();
+      const mapAgain = await waitFor(() => (boardState().ready && boardState().map ? boardState() : null), "compact map again");
+      assert("compact-map-toggle-back", mapAgain.map && !mapAgain.list, "карта вернулась");
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }

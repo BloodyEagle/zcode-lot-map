@@ -112,6 +112,10 @@
     .map-svg--wide .map-core-name { font-size: 14px; }
     .map-svg--narrow .map-node-name { font-size: 12px; fill: var(--fg); }
     .map-svg--narrow .map-node-status { font-size: 11px; fill: var(--muted); }
+    .map-svg--compact .map-node-name { font-size: 10px; fill: var(--fg); }
+    .map-svg--compact .map-node-status { font-size: 9px; fill: var(--muted); }
+    .map-svg--compact .map-core-name { font-size: 12px; }
+    .map-svg--compact .map-core-status { font-size: 9px; }
     .map-station.st-active .map-node-ring,
     .map-station.st-running .map-node-ring { stroke: var(--accent); }
     .map-station.is-highlight .map-node-ring { stroke: var(--accent); }
@@ -177,6 +181,9 @@
       55% { transform: translate(var(--dx), 0); opacity: 1; }
       100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
     }
+
+    /* Измеренное кольцо контекста: статичная дуга вокруг ядра, не анимация. */
+    .map-ring-arc { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0.9; }
 
     /* Кольцо «ответ готов». */
     .map-answer-ring {

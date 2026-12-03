@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Генератор синтетических БД для G4 (план §3.4, §6). Все данные синтетические.
-// Запуск: node scripts/g4-synth-db.mjs out=C:/t/g4synth
+// Запуск: node scripts/g4-synth-db.mjs out=<каталог> [wipe=1]
+// out= — новый каталог или каталог с маркером .g4-synth-fixtures (см. защиту ниже);
+// wipe=1 разрешён только для своего/пустого/явно разрешённого каталога и никогда
+// не отменяет отказ для junction-псевдонима защищённого расположения.
 // Канарки лежат ТОЛЬКО в запрещённых полях (тексты, аргументы, ошибки, title)
 // и вне репозитория; в ответах, DOM, ошибках и логах их быть не должно.
 import { DatabaseSync } from "node:sqlite";
@@ -60,7 +63,33 @@ export function planOutDirectory(rawOut, { wipe = false, protectedPaths = [] } =
   return { ok: false, action: null, reason: `out — непустой чужой каталог без ${MARKER_FILE}; отказ (wipe=1 для очистки): ${outPath}` };
 }
 
-const out = resolve(arg("out", "C:/t/g4synth"));
+// Реальный путь выходного каталога: junction/симлинк на защищённое расположение
+// отклоняется даже с wipe=1. Для несуществующего пути берётся ближайший
+// существующий предок по реальному пути + остаток лексического пути, поэтому
+// новый каталог под junction-предком создаётся по реальному пути, а не через ссылку.
+const resolveRealOrNearest = (raw) => {
+  const absolute = resolve(raw);
+  try {
+    return realpathSync.native(absolute);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const missing = [];
+  let current = absolute;
+  for (;;) {
+    const parent = dirname(current);
+    if (parent === current) return absolute;
+    missing.unshift(parse(current).base);
+    try {
+      return join(realpathSync.native(parent), ...missing);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      current = parent;
+    }
+  }
+};
+
+const out = resolveRealOrNearest(arg("out", "C:/t/g4synth"));
 const wipeRequested = arg("wipe", null) === "1";
 // uiSession=<id> — QA-режим: дополнительно создать С НУЛЯ отдельную SQLite для
 // UI-прогона Desktop (один сохранённый чат, события с канарками). Профиль не
