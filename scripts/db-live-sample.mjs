@@ -17,7 +17,12 @@ const autoSession = sessionIdArg === "auto";
 
 // Только чтение: mode=ro, без immutable — база живая (журнал delete).
 const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 300 });
-writeFileSync(outPath, "", { flag: "w" });
+// wx: существующий файл не усекается — падаем с понятной ошибкой (F3).
+try {
+  writeFileSync(outPath, "", { flag: "wx" });
+} catch (error) {
+  throw new Error(`output file already exists, refusing to overwrite: ${outPath} (${String(error)})`);
+}
 
 function readSample() {
   const sessionId = autoSession

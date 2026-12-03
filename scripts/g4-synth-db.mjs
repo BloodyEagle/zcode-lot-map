@@ -4,21 +4,89 @@
 // Канарки лежат ТОЛЬКО в запрещённых полях (тексты, аргументы, ошибки, title)
 // и вне репозитория; в ответах, DOM, ошибках и логах их быть не должно.
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, rmSync, copyFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, rmSync, copyFileSync, writeFileSync, readdirSync, statSync, realpathSync } from "node:fs";
+import { dirname, join, parse, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
 
 const arg = (name, fallback) => {
   const found = process.argv.slice(2).find((a) => a.startsWith(`${name}=`));
   return found ? found.slice(name.length + 1) : fallback;
 };
 
-const out = arg("out", "C:/t/g4synth");
+// --- защита выходного каталога (F1, ревью PR #1) ---
+// Маркер ставится генератором сразу после создания каталога: по нему отличаем
+// свой каталог (пересоздаём без флага) от чужого (отказ без wipe=1).
+const MARKER_FILE = ".g4-synth-fixtures";
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Нормализация пути для сравнения: абсолютный, на Windows — нижний регистр. */
+function normalizePath(p) {
+  const abs = resolve(p);
+  return process.platform === "win32" ? abs.toLowerCase() : abs;
+}
+
+/** true, если candidate — корень ФС, совпадает с base или является его предком. */
+export function isProtectedPath(candidate, bases) {
+  const cand = normalizePath(candidate);
+  if (cand === parse(cand).root) return true;
+  return bases.some((base) => {
+    const normalizedBase = normalizePath(base);
+    return cand === normalizedBase || normalizedBase.startsWith(cand.endsWith(sep) ? cand : `${cand}${sep}`);
+  });
+}
+
+/** Решение по выходному каталогу, не изменяя файловую систему.
+ *  action: create | empty | owned (есть маркер) | wipe (только явное wipe=1). */
+export function planOutDirectory(rawOut, { wipe = false, protectedPaths = [] } = {}) {
+  const outPath = resolve(rawOut);
+  if (isProtectedPath(outPath, protectedPaths)) {
+    return { ok: false, action: null, reason: `out — защищённое расположение (корень ФС либо дом/репозиторий/текущий каталог или их предок): ${outPath}` };
+  }
+  let stat = null;
+  try {
+    stat = statSync(outPath);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (stat !== null && !stat.isDirectory()) {
+    return { ok: false, action: null, reason: `out существует и не является каталогом: ${outPath}` };
+  }
+  if (stat === null) return { ok: true, action: "create" };
+  const entries = readdirSync(outPath);
+  if (entries.includes(MARKER_FILE)) return { ok: true, action: "owned" };
+  if (entries.length === 0) return { ok: true, action: "empty" };
+  if (wipe) return { ok: true, action: "wipe" };
+  return { ok: false, action: null, reason: `out — непустой чужой каталог без ${MARKER_FILE}; отказ (wipe=1 для очистки): ${outPath}` };
+}
+
+const out = resolve(arg("out", "C:/t/g4synth"));
+const wipeRequested = arg("wipe", null) === "1";
 // uiSession=<id> — QA-режим: дополнительно создать С НУЛЯ отдельную SQLite для
 // UI-прогона Desktop (один сохранённый чат, события с канарками). Профиль не
 // копируется и в него не пишется; обычные фикстуры не затрагивает.
 const uiSessionId = arg("uiSession", null);
-rmSync(out, { recursive: true, force: true });
+
+// Сравнение — реальными путями (realpath, с учётом junction), а не строками.
+const realPath = (p) => {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+};
+const plan = planOutDirectory(out, {
+  wipe: wipeRequested,
+  protectedPaths: [homedir(), process.cwd(), REPO_ROOT].map(realPath),
+});
+if (!plan.ok) {
+  console.error(`g4-synth: ${plan.reason}`);
+  process.exit(2);
+}
+// Очистка — только после проверок и только для своего/пустого/явно разрешённого каталога.
+if (plan.action !== "create") rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
+writeFileSync(join(out, MARKER_FILE), "");
 
 const CANARIES = {
   prompt: "CANARY-PROMPT-TEXT",

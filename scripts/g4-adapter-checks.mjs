@@ -42,7 +42,9 @@ const serverPath = serverArg === undefined
 // (live-writer, шумовые строки) — изоляция проверяется на чистых данных.
 const synth = spawnSync(process.execPath, [join(root, "scripts", "g4-synth-db.mjs"), `out=${out}`], { encoding: "utf8" });
 if (synth.status !== 0) {
-  console.error("fixture generation failed:", synth.stderr);
+  // Отказ генератора (например, защищённое расположение out) — с кодом и текстом,
+  // до любых действий харнесса.
+  console.error(`fixture generation failed (exit ${String(synth.status)}): ${synth.stderr}`);
   process.exit(1);
 }
 const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));

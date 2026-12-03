@@ -6,6 +6,7 @@
 // Запуск: node scripts/g4-perf.mjs db=C:/t/g4synth/big/db.sqlite [runs=30]
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const arg = (name, fallback) => {
   const found = process.argv.slice(2).find((a) => a.startsWith(`${name}=`));
@@ -13,7 +14,10 @@ const arg = (name, fallback) => {
 };
 const dbPath = arg("db", "C:/t/g4synth/big/db.sqlite");
 const runs = Number(arg("runs", "30"));
-const manifest = JSON.parse(readFileSync("C:/t/g4synth/manifest.json", "utf8"));
+// manifest.json — из каталога фикстур: по умолчанию это родитель каталога db=,
+// явный manifest= переопределяет путь (F5).
+const manifestPath = arg("manifest", join(dirname(dbPath), "..", "manifest.json"));
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const sessionId = "sess-g4-big-00";
 
 const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 200 });
