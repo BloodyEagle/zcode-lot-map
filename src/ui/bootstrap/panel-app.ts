@@ -37,7 +37,7 @@ const STATION_LABELS_RU: Record<StationId, string> = {
   network: "Сеть",
   memory: "Память",
   skills: "Skills",
-  agents: "Агенты",
+  agents: "Субагенты",
   other: "Прочее",
 };
 
@@ -50,7 +50,7 @@ const STATION_LABELS_EN: Record<StationId, string> = {
   network: "Network",
   memory: "Memory",
   skills: "Skills",
-  agents: "Agents",
+  agents: "Subagents",
   other: "Other",
 };
 
@@ -63,7 +63,7 @@ const LABEL_KEY_LABELS_RU: Record<LabelKey, string> = {
   "station.network": "Сеть",
   "station.memory": "Память",
   "station.skills": "Skills",
-  "station.agents": "Агенты",
+  "station.agents": "Субагенты",
   "station.other": "Прочее",
   "tool.bash": "Bash",
   "tool.file-read": "Чтение файла",
@@ -86,7 +86,7 @@ const LABEL_KEY_LABELS_EN: Record<LabelKey, string> = {
   "station.network": "Network",
   "station.memory": "Memory",
   "station.skills": "Skills",
-  "station.agents": "Agents",
+  "station.agents": "Subagents",
   "station.other": "Other",
   "tool.bash": "Bash",
   "tool.file-read": "File read",
@@ -166,7 +166,8 @@ const BIND_FAIL_LABELS_RU: Record<BindFailReason, string> = {
   "unsupported-host": "неизвестная версия или режим хоста",
   "not-local": "чат не локальный",
   "ownership-unproven": "принадлежность чату не доказана",
-  "profile-unavailable": "профиль не подтверждён",
+  "profile-unavailable":
+    "профиль не подтверждён: база чата не найдена автоматически. Откройте панель рядом с сохранённым чатом или задайте полный путь sessionDbPath в настройках плагина",
 };
 
 const BIND_FAIL_LABELS_EN: Record<BindFailReason, string> = {
@@ -176,7 +177,8 @@ const BIND_FAIL_LABELS_EN: Record<BindFailReason, string> = {
   "unsupported-host": "unknown host version or mode",
   "not-local": "not a local chat",
   "ownership-unproven": "chat ownership unproven",
-  "profile-unavailable": "profile not confirmed",
+  "profile-unavailable":
+    "profile not confirmed: chat database not found automatically. Open the panel next to a saved chat or set the full sessionDbPath in the plugin settings",
 };
 
 /** Коды деградации снимка — закрытый словарь без путей и деталей. */
@@ -231,19 +233,20 @@ const TEXT_RU = {
   modelWriting: "пишет ответ",
   modelBusy: "Модель пишет",
   nowPrefix: "Сейчас:",
-  topologyNote: "Линии — схема станций; подсветка — наблюдённое событие.",
+  topologyNote: "Линии — схема станций; подсветка — наблюдаемое событие.",
   boardHiddenUnbound: "Карта и лента убраны: привязка к чату не подтверждена",
   stateBusy: "база занята, читаем повторно",
   stateUnavailable: "данные недоступны",
   staleNote: "устаревший снимок",
   stationsHeading: "Станции",
   eventsHeading: "События",
+  newMessage: "новое сообщение",
   noEvents: "Событий нет",
   eventsSummary: (shown: number, total: number): string =>
     `Показаны последние ${String(shown)} из ${String(total)} событий`,
-  ringUnknown: "Кольцо: нет данных",
+  ringUnknown: "Контекст: нет данных",
   ringMeasured: (numerator: number, denominator: number): string =>
-    `Кольцо: ${String(numerator)} / ${String(denominator)} · ${String(ringPercent(numerator, denominator))}%`,
+    `Контекст: ${String(numerator)} / ${String(denominator)} · ${String(ringPercent(numerator, denominator))}%`,
 } as const;
 
 const TEXT_EN = {
@@ -272,12 +275,13 @@ const TEXT_EN = {
   staleNote: "stale snapshot",
   stationsHeading: "Stations",
   eventsHeading: "Events",
+  newMessage: "new message",
   noEvents: "No events",
   eventsSummary: (shown: number, total: number): string =>
     `Showing last ${String(shown)} of ${String(total)} events`,
-  ringUnknown: "Ring: no data",
+  ringUnknown: "Context: no data",
   ringMeasured: (numerator: number, denominator: number): string =>
-    `Ring: ${String(numerator)} / ${String(denominator)} · ${String(ringPercent(numerator, denominator))}%`,
+    `Context: ${String(numerator)} / ${String(denominator)} · ${String(ringPercent(numerator, denominator))}%`,
 } as const;
 
 const app = new App({ name: "lot-map panel", version: SERVER_VERSION }, {});
@@ -293,7 +297,15 @@ let bootstrapStarted = false;
 // G5: ручное обновление и опрос видимой страницы. Пока запрос в работе,
 // повторные нажатия и тики объединяются.
 const POLL_INTERVAL_MS = 2000;
+// 0.3.4: ответ RPC, который не пришёл вовсе (хост держит запрос прав), не
+// должен вечно держать inflight и блокировать опрос и «Обновить». Тайм-аут —
+// как отказ RPC: закрытая подсказка, остановленный опрос, освобождённый inflight;
+// поздний ответ этой попытки игнорируется по токену попытки.
+const RPC_TIMEOUT_MS = 45_000;
 let inflight = false;
+// Токен попытки: увеличивается на каждый запуск fetchSnapshot, поэтому ответ
+// отменённой/просроченной попытки отбрасывается даже внутри одной привязки.
+let rpcAttempt = 0;
 // Последняя принятая привязка не теряется при очистке снимка из-за ошибки.
 let acceptedEpoch: string | undefined;
 let bindingGeneration = 0;
@@ -395,10 +407,31 @@ async function fetchSnapshot(): Promise<void> {
     return;
   }
   const generation = bindingGeneration;
+  rpcAttempt += 1;
+  const attempt = rpcAttempt;
   inflight = true;
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    // Тайм-аут (0.3.4): та же закрытая подсказка и остановленный опрос, что при
+    // отказе RPC; inflight освобождается, чтобы «Обновить» работал. Поздний
+    // ответ этой попытки игнорируется — по timedOut и по токену attempt.
+    // Объединённое перечитывание снимается: пока запрос висел, тик опроса или
+    // нажатие могли выставить pendingRefresh, и без сброса оно отправило бы
+    // лишний запрос после восстановления (замечание приёмки 0.3.4).
+    status = { state: "rpc-failed" };
+    snapshot = null;
+    pendingMotion = null;
+    answerDue = false;
+    stopPolling();
+    autoPaused = true;
+    pendingRefresh = false;
+    render();
+    inflight = false;
+  }, RPC_TIMEOUT_MS);
   try {
     const result = await app.callServerTool({ name: GET_BOARD_TOOL_NAME, arguments: {} });
-    if (generation !== bindingGeneration) return;
+    if (timedOut || attempt !== rpcAttempt || generation !== bindingGeneration) return;
     applySnapshot(result.structuredContent);
     // Успешное чтение снимает паузу после отказа (план §5).
     if (status.state === "ready") {
@@ -406,7 +439,7 @@ async function fetchSnapshot(): Promise<void> {
       startPolling();
     }
   } catch {
-    if (generation !== bindingGeneration) return;
+    if (timedOut || attempt !== rpcAttempt || generation !== bindingGeneration) return;
     // Отказ RPC, включая отказ в праве: показать закрытую подсказку, остановить
     // автоматические RPC, не запрашивать разрешение в цикле (план §5). Текст
     // хоста в DOM не выводим — только фиксированная инструкция.
@@ -419,11 +452,18 @@ async function fetchSnapshot(): Promise<void> {
     pendingRefresh = false;
     render();
   } finally {
-    inflight = false;
-    // Объединённое повторное чтение — только для видимой страницы.
-    if (pendingRefresh && document.visibilityState === "visible" && surfaceVerified) {
-      pendingRefresh = false;
-      void fetchSnapshot();
+    window.clearTimeout(timer);
+    // Просроченная попытка не снимает защиту «не более одного запроса» с новой
+    // попытки: поздний ответ приходит, когда inflight уже принадлежит попытке,
+    // запущенной после «Обновить» (замечание приёмки 0.3.4). `return` внутри
+    // `finally` подавлял бы исключение из `try`, поэтому ветка — условный блок.
+    if (attempt === rpcAttempt) {
+      inflight = false;
+      // Объединённое повторное чтение — только для видимой страницы.
+      if (pendingRefresh && document.visibilityState === "visible" && surfaceVerified) {
+        pendingRefresh = false;
+        void fetchSnapshot();
+      }
     }
   }
 }
@@ -477,6 +517,12 @@ window.addEventListener("pageshow", () => {
 window.addEventListener("resize", () => {
   render();
 });
+// 0.3.4: без принудительной настройки анимации следуют системной; её смена —
+// перерисовка. При атрибуте always/reduce значение фиксировано и рендер сам
+// отсекается ключом.
+window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+  render();
+});
 
 // Обработчики до connect — данные не теряются при ручном открытии.
 app.ontoolresult = (result: { structuredContent?: unknown }): void => {
@@ -507,9 +553,19 @@ function isRu(locale: string | undefined): boolean {
   return typeof locale === "string" && locale.toLowerCase().startsWith("ru");
 }
 
+/** Локальное время HH:MM:SS без «Z»: DTO остаётся UTC, меняется только показ. */
+const localTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  hourCycle: "h23",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 function shortTime(iso: string | null): string {
   if (iso === null) return "—";
-  return `${iso.slice(11, 19)}Z`;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  return localTimeFormatter.format(new Date(ms));
 }
 
 function el(tag: string, className: string, text: string): HTMLElement {
@@ -525,7 +581,15 @@ function setView(next: "map" | "list"): void {
   render();
 }
 
+/**
+ * Эффективное состояние анимаций (0.3.4): атрибут страницы от сервера важнее
+ * системной настройки. "always" — полные анимации, "reduce" — без анимаций,
+ * иначе — системное значение.
+ */
 function prefersReducedMotion(): boolean {
+  const forced = document.documentElement.getAttribute("data-lot-map-motion");
+  if (forced === "always") return false;
+  if (forced === "reduce") return true;
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
@@ -552,7 +616,9 @@ function render(): void {
     pendingMotion: pendingMotion !== null,
     answerRing: answerDue,
     layout,
+    modelName: current?.modelName ?? null,
     ring: current?.ring?.status === "measured" ? [current.ring.numerator ?? null, current.ring.denominator ?? null] : null,
+    motion: prefersReducedMotion() ? "reduce" : "full",
   });
   if (renderKey === lastRenderKey) return;
   lastRenderKey = renderKey;
@@ -576,13 +642,39 @@ function render(): void {
     document.activeElement instanceof HTMLElement
       ? document.activeElement.getAttribute("data-action")
       : null;
-  const scrollY = window.scrollY;
+  // Прокручивается только .events-rows; окно страницы непрокручно. Якорь —
+  // строка события и её позиция внутри контейнера, а не числовая позиция:
+  // новые строки сверху не должны сдвигать просматриваемую.
+  const rowsHost = root.querySelector<HTMLElement>(".events-rows");
+  const scrollTop = rowsHost?.scrollTop ?? 0;
+  let anchorKey: string | null = null;
+  let anchorViewportTop = 0;
+  if (rowsHost !== null && scrollTop !== 0) {
+    for (const row of rowsHost.querySelectorAll<HTMLElement>("[data-event-key]")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom < 0) continue;
+      anchorKey = row.dataset.eventKey ?? null;
+      anchorViewportTop = rect.top;
+      break;
+    }
+  }
   const restore = (): void => {
     if (focusedAction !== null) {
       const target = root.querySelector<HTMLElement>(`[data-action="${CSS.escape(focusedAction)}"]`);
       target?.focus({ preventScroll: true });
     }
-    if (scrollY !== 0) window.scrollTo(0, scrollY);
+    const host = root.querySelector<HTMLElement>(".events-rows");
+    if (host === null) return;
+    if (anchorKey !== null) {
+      const target = root.querySelector<HTMLElement>(`[data-event-key="${CSS.escape(anchorKey)}"]`);
+      if (target !== null) {
+        // Новый контейнер ещё не прокручен: rect.top — позиция при scrollTop=0.
+        const topAtZero = target.getBoundingClientRect().top;
+        host.scrollTop = topAtZero - anchorViewportTop;
+        return;
+      }
+    }
+    host.scrollTop = scrollTop;
   };
   root.replaceChildren();
 
@@ -649,9 +741,10 @@ function render(): void {
   header.append(refreshButton);
   root.append(header);
 
-  // Строка «Сейчас: …» — активные станции с числом выполняющихся событий;
-  // скрыта, когда работы нет. Только текст из закрытых словарей.
+  // Слот «Сейчас» — постоянный (фиксированная высота), чтобы появление строки
+  // не сдвигало карту; сама строка — только когда работа есть.
   if (current !== null && current.bind.status === "ok") {
+    const nowSlot = el("div", "now-slot", "");
     const runningNow = current.events.filter((event) => event.status === "running");
     const parts: string[] = [];
     for (const id of STATION_ORDER) {
@@ -660,7 +753,8 @@ function render(): void {
       if (count === 0) continue;
       parts.push(id === "model" ? t.modelBusy : `${stationLabels[id]} (${String(count)})`);
     }
-    if (parts.length > 0) root.append(el("div", "now-line", `${t.nowPrefix} ${parts.join(" · ")}`));
+    if (parts.length > 0) nowSlot.append(el("div", "now-line", `${t.nowPrefix} ${parts.join(" · ")}`));
+    root.append(nowSlot);
   }
 
   // Неподтверждённая привязка и отказ RPC: старой карты и ленты нет,
@@ -700,6 +794,11 @@ function render(): void {
     return;
   }
 
+  // Слот примечания фиксированной высоты: появление/снятие не двигает карту.
+  const stateSlot = el("div", "state-slot", "");
+  if (current.availability === "stale") stateSlot.append(el("p", "state-note", t.staleNote));
+  root.append(stateSlot);
+
   const meta = el("section", "meta", "");
   meta.append(
     el(
@@ -719,9 +818,6 @@ function render(): void {
     meta.append(el("div", "meta-line", t.ringMeasured(current.ring.numerator, current.ring.denominator)));
   }
   root.append(meta);
-  if (current.availability === "stale") {
-    root.append(el("p", "state-note", t.staleNote));
-  }
 
   // Движение потребляется первым рендером: смена темы и вида его не повторяет.
   const motion = pendingMotion;
@@ -730,6 +826,7 @@ function render(): void {
   answerDue = false;
 
   const board = el("section", "board", "");
+  const boardTop = el("div", "board-top", "");
   if (view === "map") {
     board.append(
       renderBoardMap(current, {
@@ -746,10 +843,11 @@ function render(): void {
         layout,
         width,
         nowMs: Date.now(),
+        modelName: current.modelName ?? null,
         ringFraction: ringFractionOf(current),
       }),
     );
-    board.append(el("p", "topology-note", t.topologyNote));
+    boardTop.append(el("p", "topology-note", t.topologyNote));
   } else {
     const stations = el("section", "stations", "");
     stations.append(el("h2", "heading", t.stationsHeading));
@@ -760,27 +858,56 @@ function render(): void {
       row.append(el("span", "row-time", shortTime(station.lastActivityAt)));
       stations.append(row);
     }
-    board.append(stations);
+    boardTop.append(stations);
   }
+  board.append(boardTop);
 
   const events = el("section", "events", "");
   events.append(el("h2", "heading", t.eventsHeading));
+  const rows = el("div", "events-rows", "");
   if (current.events.length === 0) {
-    events.append(el("div", "row empty", t.noEvents));
+    rows.append(el("div", "row empty", t.noEvents));
   } else {
     const total = current.events.length;
-    const visible = current.events.slice(Math.max(0, total - EVENTS_UI_LIMIT));
+    // Новые сверху (0.3.4): последние EVENTS_UI_LIMIT выводятся от нового к
+    // старому. Порядок событий в DTO не меняется — разворачивается только вывод.
+    const visible = current.events.slice(Math.max(0, total - EVENTS_UI_LIMIT)).reverse();
     for (const event of visible) {
       const row = el("div", "row", "");
+      row.setAttribute("data-event-key", event.key);
+      const detail =
+        event.kind === "toolCall"
+          ? (event.detail ?? labelKeyLabels[event.labelKey])
+          : event.kind === "modelTurn"
+            ? (current.modelName ?? labelKeyLabels[event.labelKey])
+            : event.kind === "userMessage"
+              ? t.newMessage
+              : labelKeyLabels[event.labelKey];
+      // Запасная подпись -station.* совпадает с названием станции: выводить её
+      // второй раз незачем («Память Память»). Явный detail и имя модели —
+      // наоборот, показываются всегда: они отличаются от станции по смыслу.
+      const stationLabel = stationLabels[event.station];
+      // Повтор — только запасная подпись без явного detail; имя модели, описание
+      // и «новое сообщение» всегда показываются, даже если совпали со станцией.
+      const redundantDetail = event.detail == null
+        && (event.kind === "toolCall" || event.kind === "childSession")
+        && detail === stationLabel
+        && detail === labelKeyLabels[event.labelKey];
       row.append(el("span", "row-time", shortTime(event.startedAt ?? event.endedAt)));
-      row.append(el("span", "row-label", labelKeyLabels[event.labelKey]));
+      row.append(el("span", "row-station", stationLabel));
+      if (!redundantDetail) {
+        const detailNode = el("span", "row-detail", detail);
+        detailNode.title = detail;
+        row.append(detailNode);
+      }
       row.append(el("span", `row-status st-${event.status}`, eventStatusLabels[event.status]));
-      events.append(row);
+      rows.append(row);
     }
     if (total > visible.length) {
-      events.append(el("div", "row empty", t.eventsSummary(visible.length, total)));
+      rows.append(el("div", "row empty", t.eventsSummary(visible.length, total)));
     }
   }
+  events.append(rows);
   board.append(events);
   root.append(board);
   restore();

@@ -1,6 +1,6 @@
 {
   "name": "lot-map",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Metadata of the current chat next to the chat. Manual open, graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
   "description_i18n": {
     "ru": "Метаданные текущего чата рядом с чатом. Ручное открытие, графическая карта станций, снимок из read-only SQLite, без обращений к модели и фоновых чтений."
@@ -16,7 +16,8 @@
       "cwd": "${ZCODE_PLUGIN_ROOT}",
       "env": {
         "ZCODE_SESSION_DB_PATH": "${user_config.sessionDbPath}",
-        "ZCODE_LOT_MAP_CONTEXT_WINDOW": "${user_config.contextWindow}"
+        "ZCODE_LOT_MAP_CONTEXT_WINDOW": "${user_config.contextWindow}",
+        "ZCODE_LOT_MAP_MOTION": "${user_config.motion}"
       }
     }
   },
@@ -24,14 +25,20 @@
     "sessionDbPath": {
       "type": "string",
       "title": "Session DB path",
-      "description": "Full path to the profile session database (SQLite file, e.g. <profile>\\.zcode\\cli\\db\\db.sqlite). Read-only access. Without a confirmed path the panel shows no data.",
+      "description": "Full path to the profile session database (SQLite file, e.g. <profile>\\.zcode\\cli\\db\\db.sqlite), read-only. Empty: auto — the default profile database is used only if the current chat session is found in it. \"off\": no database access (profile-unavailable). Полный путь к базе чата профиля (файл SQLite, например <profile>\\.zcode\\cli\\db\\db.sqlite), только чтение. Пусто: авто — база профиля по умолчанию используется, только если текущая сессия чата найдена в ней. «off»: без доступа к базе (profile-unavailable).",
       "default": ""
     },
     "contextWindow": {
       "type": "string",
       "title": "Context window size",
-      "description": "Размер окна контекста вашей модели в токенах (например 200000). Пусто или не число — кольцо остаётся «нет данных».",
+      "description": "Optional. Empty: the model context window is read automatically from the ZCode model registry; a number is a fallback when the model is not found there. Not a number is ignored. Необязательно. Пусто: окно контекста модели берётся автоматически из реестра моделей ZCode; число — запасной вариант, если модель не найдена в реестре. Не число — игнорируется.",
       "default": ""
+    },
+    "motion": {
+      "type": "boolean",
+      "title": "Animations",
+      "description": "On — full animations regardless of the system setting; off — follow the system setting. Включено — полные анимации независимо от системной настройки; выключено — по системе.",
+      "default": false
     }
   },
   "ui": {

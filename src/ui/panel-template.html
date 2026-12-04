@@ -17,6 +17,9 @@
       --wait: #e1ac6e;
       --fail: #e8654f;
       --accent: #e1ac6e;
+      --trail: #ebe6dd;
+      --hot: #f0c595;
+      --mem-hot: #a5e6dc;
     }
     :root[data-theme="light"] {
       color-scheme: light;
@@ -30,20 +33,36 @@
       --wait: #8f560f;
       --fail: #c5402b;
       --accent: #b8762a;
+      --trail: #9c978b;
+      --hot: #8f560f;
+      --mem-hot: #136a62;
     }
     html, body {
       margin: 0;
       padding: 0;
+      height: 100%;
+      overflow: hidden;
       background: var(--bg);
       color: var(--fg);
       font: 13px/1.45 system-ui, sans-serif;
     }
-    #root { padding: 12px; }
-    .header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 10px; }
+    /* Прокручивается только список событий; карта и шапка неподвижны. */
+    #root {
+      padding: 12px; box-sizing: border-box; height: 100vh;
+      display: flex; flex-direction: column; overflow: hidden; min-height: 0;
+    }
+    /* Блоки фиксированной высоты (шапка, слоты, мета, подпись под картой) не
+       участвуют в распределении места. Сначала список прокручивается до своего
+       минимума (заголовок и три строки, .events ниже), и только после этого
+       уступает карта — иначе при 60 строках список получал нулевую высоту
+       (0.3.4, правки приёмки). */
+    .header, .now-slot, .state-slot, .meta { flex: 0 0 auto; }
+    .header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 10px; flex: 0 0 auto; }
     .title { font-size: 14px; font-weight: 600; margin: 0; flex: 1 1 auto; min-width: 0; }
     .badge {
       font-size: 11px; padding: 1px 8px; border-radius: 8px;
       border: 1px solid var(--line); background: var(--panel);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px;
     }
     .badge.ok { color: var(--ok); }
     .badge.wait { color: var(--wait); }
@@ -72,16 +91,42 @@
       cursor: pointer;
     }
     .refresh-btn:hover { border-color: var(--accent); }
-    .meta { margin-bottom: 10px; }
+    /* Слоты фиксированной высоты: появление строк не сдвигает карту. */
+    .now-slot { height: 1.45em; flex: 0 0 auto; margin-bottom: 8px; overflow: hidden; }
+    .state-slot { min-height: 1.45em; flex: 0 0 auto; }
+    .meta { margin-bottom: 10px; min-height: 2.9em; flex: 0 0 auto; }
     .meta-line { color: var(--muted); font-size: 12px; }
     .heading {
       font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
       color: var(--muted); margin: 10px 0 4px;
     }
-    .board { min-width: 0; }
-    .map-svg { display: block; width: 100%; height: auto; }
-    .map-svg--wide { max-width: 520px; margin-left: auto; margin-right: auto; }
-    .now-line { color: var(--accent); font-size: 12px; margin: 0 0 8px; }
+    /* Карта и список делят остаток высоты: сначала список прокручивается до
+       своего минимума, затем уступает карта (см. .map-svg ниже). */
+    .board { min-width: 0; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    /* .board-top — не блок карты: в нём только подпись «Линии — схема
+       станций…» (topology-note); SVG — прямой ребёнок .board, отдельный
+       flex-элемент. Подпись не сжимается. */
+    .board-top { flex: 0 0 auto; min-width: 0; }
+    /* Высота рисунка — по пропорции viewBox (aspect-ratio), а не из
+       flex-раскладки: SVG с height:auto в сжимаемом контейнере терял высоту
+       вместе с ним. Сжимается SVG только после минимума списка (flex-shrink:
+       1, min-height: 0); preserveAspectRatio xMidYMid meet уменьшает рисунок
+       целиком и пропорционально, без искажений и обрезки, и центрирует его. */
+    .map-svg { display: block; width: 100%; height: auto; flex: 0 1 auto; min-height: 0; }
+    .map-svg--wide { max-width: 520px; margin-left: auto; margin-right: auto; aspect-ratio: 460 / 430; }
+    .map-svg--compact { aspect-ratio: 400 / 344; }
+    .map-svg--narrow { aspect-ratio: auto; }
+    .now-line {
+      color: var(--accent); font-size: 12px; margin: 0;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    /* Минимум списка — заголовок «СОБЫТИЯ» и не меньше трёх строк целиком при
+       любом положении прокрутки (запас — четыре строки, ≈136 px): карта не
+       может отнять эту высоту. Пока список выше минимума, сжимается он
+       (flex-shrink 1000 съедает место первым), и только после минимума
+       уступает карта (flex-shrink 1 у .map-svg). */
+    .events { flex: 1 1000 auto; min-height: 136px; display: flex; flex-direction: column; }
+    .events-rows { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
     .map-contour { fill: none; stroke: var(--line); stroke-width: 0.7; opacity: 0.45; stroke-dasharray: 2 5; }
     .map-edge {
       fill: none; stroke: var(--spoke); stroke-width: var(--edge-w, 1.4px);
@@ -96,11 +141,14 @@
     }
     .map-station.st-active .map-node-icon,
     .map-station.st-running .map-node-icon { stroke: var(--accent); }
-    .map-station.st-done .map-node-icon { stroke: var(--ok); }
+    .map-station.st-done .map-node-icon { stroke: var(--accent); opacity: 0.7; }
     .map-station.st-attention .map-node-icon,
     .map-station.st-error .map-node-icon,
     .map-station.st-denied .map-node-icon,
     .map-station.st-partial .map-node-icon { stroke: var(--fail); }
+    .map-station[data-station="memory"].st-active .map-node-icon,
+    .map-station[data-station="memory"].st-running .map-node-icon,
+    .map-station[data-station="memory"].st-done .map-node-icon { stroke: var(--ok); }
     .map-station.st-idle .map-node-icon,
     .map-station.st-unknown .map-node-icon { stroke: var(--muted); }
     .map-node-name, .map-node-status {
@@ -120,109 +168,99 @@
     .map-station.st-running .map-node-ring { stroke: var(--accent); }
     .map-station.is-highlight .map-node-ring { stroke: var(--accent); }
     .map-station.st-idle .map-node-ring { stroke: var(--muted); }
-    .map-station.st-done .map-node-ring { stroke: var(--ok); }
+    .map-station.st-done .map-node-ring { stroke: var(--accent); opacity: 0.7; }
     .map-station.st-attention .map-node-ring,
     .map-station.st-error .map-node-ring,
     .map-station.st-denied .map-node-ring,
     .map-station.st-partial .map-node-ring { stroke: var(--fail); }
     .map-station.st-unknown .map-node-ring { stroke: var(--muted); stroke-dasharray: 4 4; }
     .map-station.st-unknown .map-node-core { fill: transparent; }
+    .map-station[data-station="memory"].st-active .map-node-ring,
+    .map-station[data-station="memory"].st-running .map-node-ring,
+    .map-station[data-station="memory"].st-done .map-node-ring { stroke: var(--ok); }
     .map-station.st-active .map-node-status,
     .map-station.st-running .map-node-status { fill: var(--accent); }
-    .map-station.st-done .map-node-status { fill: var(--ok); }
+    .map-station.st-done .map-node-status { fill: var(--accent); opacity: 0.8; }
+    .map-station[data-station="memory"].st-active .map-node-status,
+    .map-station[data-station="memory"].st-running .map-node-status,
+    .map-station[data-station="memory"].st-done .map-node-status { fill: var(--ok); }
     .map-station.st-attention .map-node-status,
     .map-station.st-error .map-node-status,
     .map-station.st-denied .map-node-status,
     .map-station.st-partial .map-node-status { fill: var(--fail); }
-    /* Дыхание ядра — состояние «модель работает», переживает перерисовку. */
-    .map-station.is-working {
+    /* Кольцо «модель думает» (0.3.4): вращающаяся дуга вокруг ядра. */
+    .map-working-orbit {
+      fill: none; stroke: var(--ok); stroke-width: 2; opacity: 0.9;
       transform-box: fill-box; transform-origin: center;
-      animation: lm-core-breathe 2.4s ease-in-out infinite;
-    }
-    @keyframes lm-core-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
-    .map-station.is-working .map-node-ring { animation: lm-core-glow 2.4s ease-in-out infinite; }
-    @keyframes lm-core-glow { 0%, 100% { stroke-opacity: 0.65; } 50% { stroke-opacity: 1; } }
-
-    /* Стрелки часов вокруг работающей станции. */
-    .map-clock {
-      fill: none; stroke: var(--accent); stroke-width: 1.2;
-      transform-box: fill-box; transform-origin: center;
-      animation-name: lm-spin; animation-timing-function: linear;
-      animation-iteration-count: infinite;
+      animation: lm-spin 1.6s linear infinite;
     }
     @keyframes lm-spin { to { transform: rotate(360deg); } }
 
-    /* Пульсы «туда/обратно»: летят от ядра к станции и но́зад. */
-    .map-pulse {
-      fill: var(--accent); stroke: none; opacity: 0;
-      animation-duration: 700ms; animation-timing-function: ease-in-out;
-      animation-fill-mode: forwards;
-    }
+    /* Ореол работающей станции и дыхание ореола ядра. */
+    .map-halo { fill: var(--accent); }
+    .map-beat { fill: none; stroke: var(--accent); stroke-width: 1.3; }
+    .map-core-halo { fill: var(--accent); }
+    .map-station[data-station="memory"] .map-halo,
+    .map-station[data-station="memory"] .map-beat { fill: none; stroke: var(--ok); }
+    .map-station[data-station="memory"] .map-halo { fill: var(--ok); stroke: none; }
+
+    /* Стрелки часов: цвет — hot, как в оригинале. */
+    .map-clock { fill: none; stroke: var(--hot); }
+
+    /* Износ спиц: цветная линия поверх базовой. */
+    .map-edge-worn { fill: none; stroke: var(--accent); }
+    .map-edge-worn[data-station="memory"] { stroke: var(--ok); }
+
+    /* Бейджи ×N и красных ошибок. */
+    .map-badge { fill: var(--panel); stroke: var(--accent); stroke-width: 1; }
+    .map-station[data-station="memory"] .map-badge { stroke: var(--ok); }
+    .map-badge--fault { fill: var(--fail); stroke: none; }
+
+    /* Пульсы, рябь и луч: цвет — из закрытой палитры, геометрия — SMIL. */
+    .map-pulse { fill: var(--hot); stroke: none; }
+    .map-pulse--memory { fill: var(--mem-hot); }
     .map-pulse--error { fill: var(--fail); }
-    .map-pulse--out:not(.map-pulse--branch) { animation-name: lm-pulse-out-trunk; }
-    .map-pulse--out.map-pulse--branch { animation-name: lm-pulse-out-branch; }
-    .map-pulse--back:not(.map-pulse--branch) { animation-name: lm-pulse-back-trunk; }
-    .map-pulse--back.map-pulse--branch { animation-name: lm-pulse-back-branch; }
-    @keyframes lm-pulse-out-trunk {
-      0% { transform: translate(0, 0); opacity: 1; }
-      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
-    }
-    @keyframes lm-pulse-back-trunk {
-      0% { transform: translate(0, 0); opacity: 1; }
-      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
-    }
-    @keyframes lm-pulse-out-branch {
-      0% { transform: translate(0, 0); opacity: 1; }
-      55% { transform: translate(0, var(--dy)); opacity: 1; }
-      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
-    }
-    @keyframes lm-pulse-back-branch {
-      0% { transform: translate(0, 0); opacity: 1; }
-      55% { transform: translate(var(--dx), 0); opacity: 1; }
-      100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
-    }
+    .map-ripple { fill: none; stroke: var(--hot); stroke-width: 1.2; }
+    .map-ripple--error { stroke: var(--fail); }
+    .map-beam { stroke: var(--accent); stroke-width: 1.4; }
+    .map-beam--error { stroke: var(--fail); }
 
     /* Измеренное кольцо контекста: статичная дуга вокруг ядра, не анимация. */
+    .map-ring-track { fill: none; stroke: var(--line); stroke-width: 2; opacity: 0.7; }
     .map-ring-arc { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0.9; }
 
-    /* Кольцо «ответ готов». */
-    .map-answer-ring {
-      fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0;
-      transform-box: fill-box; transform-origin: center;
-      animation: lm-answer-ring 900ms ease-out forwards;
-    }
-    @keyframes lm-answer-ring {
-      0% { transform: scale(0.6); stroke-width: 2; opacity: 0.85; }
-      100% { transform: scale(2.6); stroke-width: 8; opacity: 0; }
-    }
+    /* Кольцо «ответ готов»: только SMIL (r и opacity), CSS-анимации нет. */
+    .map-answer-ring { fill: none; stroke: var(--fg); stroke-width: 1.6; }
 
-    /* Трасса маршрута: звено прорисовывается и гаснет по возрасту. */
-    .map-route-link {
-      fill: none; stroke: var(--accent); stroke-width: 0.8; opacity: 0.55;
-      stroke-dasharray: 100; stroke-dashoffset: 0;
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .map-route-link { animation: lm-route-draw 400ms ease-out, lm-route-life 60s linear forwards; }
-    }
-    @keyframes lm-route-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
-    @keyframes lm-route-life { 0% { opacity: 0.55; } 66.6% { opacity: 0.55; } 100% { opacity: 0; } }
+    /* Трасса маршрута: цвет — --trail, прорисовка и гашение — SMIL. */
+    .map-route-link { fill: none; stroke: var(--trail); }
+    .map-route-dot { fill: var(--trail); }
 
     .map-node-count, .map-node-alerts {
-      font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 10px;
-      fill: var(--accent);
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
       paint-order: stroke; stroke: var(--bg); stroke-width: 3px;
     }
-    .map-node-alerts { fill: var(--fail); }
+    .map-node-count { font-size: 8.5px; fill: var(--hot); }
+    .map-node-alerts { font-size: 9px; font-weight: 700; fill: var(--bg); }
     .topology-note { color: var(--muted); font-size: 11px; margin: 6px 0 0; }
     .state-note { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
     .row {
-      display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
+      display: flex; flex-wrap: nowrap; gap: 4px 8px; align-items: baseline;
       padding: 3px 0; border-bottom: 1px solid var(--line);
     }
     .row:last-child { border-bottom: none; }
-    .row-label { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
-    .row-time { color: var(--muted); font-variant-numeric: tabular-nums; }
-    .row-status { flex: 0 0 auto; }
+    .row-label,
+    .row-station,
+    .row-detail {
+      flex: 1 1 auto; min-width: 0; overflow: hidden;
+      white-space: nowrap; text-overflow: ellipsis;
+    }
+    .row-station { flex: 0 1 auto; color: var(--fg); }
+    .row-detail { color: var(--muted); }
+    .row-time { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+    /* Статус прижат к правому краю во всех строках: и с подписью (.row-detail
+       растягивается), и без неё (распорка margin-left: auto). */
+    .row-status { flex: 0 0 auto; margin-left: auto; }
     .row.empty { color: var(--muted); }
     .st-running, .st-active { color: var(--accent); }
     .st-done { color: var(--ok); }
@@ -233,9 +271,12 @@
       #root { padding: 8px; }
       .title { font-size: 13px; }
     }
+    /* Системный reduce гасит анимации, только если настройка не «always». */
     @media (prefers-reduced-motion: reduce) {
-      * { animation: none !important; transition: none !important; }
+      html:not([data-lot-map-motion="always"]) * { animation: none !important; transition: none !important; }
     }
+    /* Принудительный reduce гасит анимации независимо от системы (0.3.4). */
+    html[data-lot-map-motion="reduce"] * { animation: none !important; transition: none !important; }
   </style>
 </head>
 <body>

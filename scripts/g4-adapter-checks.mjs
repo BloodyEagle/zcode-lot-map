@@ -15,7 +15,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { execSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, cpSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -51,7 +51,7 @@ if (synth.status !== 0) {
 }
 const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
 
-const { A, B, C, E, F, CS, D, M } = manifest.sessions;
+const { A, B, C, E, F, CS, D, M, DT, FB } = manifest.sessions;
 const DIRS = manifest.dirs;
 const REQUEST_CONTEXT_KEY = "com.zcode/request-context";
 const OWN_TOOL_NAME = "mcp__plugin_lot-map_board__get_board";
@@ -75,6 +75,17 @@ const eventSig = (event) => `${event.kind}|${event.station}|${event.labelKey}|${
 const multiset = (events) => events.map(eventSig).sort().join(",");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Копия базы вместе с sidecar WAL/SHM: основной файл без -wal может не содержать
+// последних строк фикстур.
+const copyDbWithSidecars = (src, dst) => {
+  cpSync(src, dst);
+  for (const suffix of ["-wal", "-shm"]) {
+    if (existsSync(`${src}${suffix}`)) cpSync(`${src}${suffix}`, `${dst}${suffix}`);
+  }
+};
+
+const sha256File = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 // --- транспорт: один процесс сервера на группу случаев ---
 
@@ -405,6 +416,160 @@ try {
   ).length;
   check("live-own-rows-ignored", modelStatusOf(f5.snapshot) === "done" && foreignToolEvents === 0,
     `model=${modelStatusOf(f5.snapshot)} toolEvents=${String(foreignToolEvents)}`);
+
+  // 1c-2. Эвристика «модель между шагами» (0.3.4): R1/R2, подавление, окно,
+  // стабильность ключа и участие заполнителя в лимите/усечении окна событий.
+  const modelTurns = (snapshot) => (snapshot?.events ?? []).filter((event) => event.kind === "modelTurn");
+  const runningModel = (snapshot) => modelTurns(snapshot).filter((event) => event.status === "running");
+  const isoAgo = (ms) => new Date(manifest.nowMs - ms).toISOString();
+  const gapRead = async (id) => (await live.getBoard(id, id)).snapshot;
+  const gapExpect = async (id, expected, label) => {
+    const snapshot = await gapRead(id);
+    const running = runningModel(snapshot);
+    const ok = expected
+      ? running.length === 1 && running[0].startedAt === expected
+      : running.length === 0;
+    check(label, ok, `running=${String(running.length)} startedAt=${String(running[0]?.startedAt)}`);
+    return snapshot;
+  };
+
+  const g1 = await gapExpect(manifest.sessions.G1, isoAgo(60_000), "gap-r1-fresh");
+  await gapExpect(manifest.sessions.G1S, null, "gap-r1-synthetic-none");
+  await gapExpect(manifest.sessions.G1O, null, "gap-r1-old-none");
+  await gapExpect(manifest.sessions.G1F, null, "gap-r1-future-none");
+  await gapExpect(manifest.sessions.G2T, isoAgo(60_000), "gap-r2-tool");
+  await gapExpect(manifest.sessions.G2C, isoAgo(60_000), "gap-r2-child");
+  await gapExpect(manifest.sessions.G2E, null, "gap-r2-noend-none");
+  await gapExpect(manifest.sessions.G2U, null, "gap-r2-unknown-none");
+  await gapExpect(manifest.sessions.G2D, null, "gap-r2-denied-none");
+  await gapExpect(manifest.sessions.G2X, null, "gap-r2-error-none");
+  await gapExpect(manifest.sessions.G2W, null, "gap-r2-outside-none");
+  await gapExpect(manifest.sessions.G2W, null, "gap-expired-none");
+  await gapExpect(manifest.sessions.G3R, null, "gap-suppress-running-tool");
+  await gapExpect(manifest.sessions.G3C, null, "gap-suppress-unfinished-child");
+  await gapExpect(manifest.sessions.G3Q, null, "gap-suppress-ask-waiting");
+  await gapExpect(manifest.sessions.G3Q2, isoAgo(60_000), "gap-r1-after-ask");
+
+  // Уже подтверждённый running (открытая строка F1, свежий assistant F2) —
+  // ровно одна строка модели (сам шаг), второй заполнитель не добавляется.
+  // F1 читается по снимку до мутации «ход завершён» в live-фазе.
+  const existingSingle = (snapshot, label) => {
+    const running = runningModel(snapshot);
+    check(label, running.length === 1 && !running[0].key.startsWith("g-"),
+      `running=${String(running.length)} key=${String(running[0]?.key)}`);
+  };
+  existingSingle(f1a.snapshot, "gap-existing-open-single");
+  existingSingle((await gapRead(manifest.sessions.F2)), "gap-existing-fresh-single");
+  // Новый шаг модели после триггера снимает заполнитель прежнего хода.
+  const g4n = await gapRead(manifest.sessions.G4N);
+  check("gap-new-step-clears",
+    runningModel(g4n).length === 0 && modelTurns(g4n).every((event) => event.status === "done") && modelTurns(g4n).length === 2,
+    `modelTurns=${String(modelTurns(g4n).length)} running=${String(runningModel(g4n).length)}`);
+
+  // Тот же триггер — тот же ключ и ревизия.
+  const g1b = await gapRead(manifest.sessions.G1);
+  check("gap-key-stable",
+    runningModel(g1).length === 1 && runningModel(g1b).length === 1
+      && runningModel(g1)[0].key === runningModel(g1b)[0].key && g1b.revision === g1.revision,
+    `key=${String(runningModel(g1)[0]?.key)}/${String(runningModel(g1b)[0]?.key)} rev=${String(g1.revision)}/${String(g1b.revision)}`);
+
+  // Форма заполнителя: zod-guard пройден снимком, поля — контрактные, ключ
+  // непрозрачный с отдельным префиксом g-.
+  const gap = runningModel(g1)[0];
+  check("gap-zod-shape",
+    gap !== undefined && gap.key.startsWith("g-") && /^[A-Za-z0-9._:-]{1,64}$/.test(gap.key)
+      && gap.kind === "modelTurn" && gap.station === "model" && gap.labelKey === "station.model"
+      && gap.status === "running" && gap.startedAt === isoAgo(60_000) && gap.endedAt === null,
+    `event=${JSON.stringify(gap ?? null)}`);
+
+  // Лимит 200 событий: 201 сообщение пользователя → 200 в окне, затем
+  // заполнитель участвует в усечении наравне с остальными (199 users + gap).
+  const g5 = await gapRead(manifest.sessions.G5);
+  const g5Users = (g5?.events ?? []).filter((event) => event.kind === "userMessage").length;
+  check("gap-window-counted",
+    (g5?.events ?? []).length === 200 && g5Users === 199 && runningModel(g5).length === 1
+      && g5?.coverage?.truncatedEvents === true,
+    `events=${String(g5?.events?.length)} users=${String(g5Users)} running=${String(runningModel(g5).length)} truncated=${String(g5?.coverage?.truncatedEvents)}`);
+
+  // 1c-3. Дочерние сессии по parent_id (0.3.4): статусы, дедупликация,
+  // исключения, станция, заполнитель, окно. Часы — те же NOW.
+  const S = manifest.sessions;
+  const childrenOf = (snapshot) => (snapshot?.events ?? []).filter((event) => event.kind === "childSession");
+  const stationOf = (snapshot, id) => snapshot?.stations?.find((station) => station.id === id)?.status ?? null;
+  const agSnap = await gapRead(S.AG);
+  const agChildren = childrenOf(agSnap);
+  const agByStatus = (status) => agChildren.filter((event) => event.status === status).length;
+  check("agents-parent-child-count", agChildren.length === 4,
+    `childSession=${String(agChildren.length)} (ожидание 4: run/old/done/future)`);
+  check("agents-parent-child-statuses",
+    agByStatus("running") === 1 && agByStatus("unknown") === 2 && agByStatus("done") === 1,
+    `running=${String(agByStatus("running"))} unknown=${String(agByStatus("unknown"))} done=${String(agByStatus("done"))}`);
+  const agRunning = agChildren.find((event) => event.status === "running");
+  check("agents-child-running-shape",
+    agRunning !== undefined && agRunning.station === "agents" && agRunning.labelKey === "tool.agent"
+      && agRunning.endedAt === null && agRunning.startedAt === isoAgo(120_000),
+    `event=${JSON.stringify(agRunning ?? null)}`);
+  check("agents-child-done-ended",
+    agChildren.filter((event) => event.status === "done").every((event) => event.endedAt !== null),
+    "у done есть endedAt");
+  check("agents-child-unknown-no-end",
+    agChildren.filter((event) => event.status === "unknown").every((event) => event.endedAt === null),
+    "у unknown endedAt = null");
+  const uuidShape = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  check("agents-child-key-opaque",
+    agChildren.length > 0 && agChildren.every((event) => /^[A-Za-z0-9._:-]{1,64}$/.test(event.key) && !uuidShape.test(event.key)),
+    `ключи: ${agChildren.map((event) => event.key).join(",")}`);
+  // Исключения: удалённый, чужой родитель, форк (все с created NOW-100s) не дают событий.
+  check("agents-exclusions-absent",
+    agChildren.every((event) => event.startedAt !== isoAgo(100_000)),
+    "удалённый/чужой родитель/форк не дают событий");
+  // Точная связь через две части + parent_id — одно событие (отдельный родитель:
+  // в -a5 дубликат ключа ломал снимок целиком).
+  const agLink = await gapRead(S.AG_LINKP);
+  const agLinkChildren = childrenOf(agLink);
+  check("agents-link-single-event",
+    agLinkChildren.length === 1 && agLinkChildren[0].status === "done",
+    `childSession=${String(agLinkChildren.length)} status=${String(agLinkChildren[0]?.status)}`);
+
+  const agIdle = await gapRead(S.AG_IDLE);
+  check("agents-station-idle", stationOf(agIdle, "agents") === "idle",
+    `станция agents=${String(stationOf(agIdle, "agents"))}`);
+  check("agents-station-active", stationOf(agSnap, "agents") === "active",
+    `станция agents=${String(stationOf(agSnap, "agents"))}`);
+  const eSnap = await gapRead(E);
+  check("agents-station-unknown", stationOf(eSnap, "agents") === "unknown",
+    "без событий — unknown");
+
+  const agThree = await gapRead(S.AG_THREE);
+  const threeTimes = childrenOf(agThree).map((event) => event.startedAt);
+  check("agents-three-by-time",
+    childrenOf(agThree).length === 3 && threeTimes.every((time, index) => index === 0 || threeTimes[index - 1] <= time),
+    `времена: ${threeTimes.join(", ")}`);
+
+  const agLimit = await gapRead(S.AG_LIMIT);
+  check("agents-limit-capped", childrenOf(agLimit).length === 50,
+    `childSession=${String(childrenOf(agLimit).length)} при childLimit=50`);
+
+  const agGapOpen = await gapRead(S.AG_GAP_OPEN);
+  check("agents-gap-unfinished-suppressed", runningModel(agGapOpen).length === 0,
+    `running=${String(runningModel(agGapOpen).length)} (незавершённый ребёнок без связи)`);
+  const agGapDone = await gapRead(S.AG_GAP_DONE);
+  const gapDoneRunning = runningModel(agGapDone);
+  check("agents-gap-done-trigger",
+    gapDoneRunning.length === 1 && gapDoneRunning[0].startedAt === isoAgo(60_000),
+    `running=${String(gapDoneRunning.length)} startedAt=${String(gapDoneRunning[0]?.startedAt)}`);
+
+  const agWin = await gapRead(S.AG_WIN);
+  check("agents-window-counted",
+    (agWin?.events ?? []).length === 200 && agWin?.coverage?.truncatedEvents === true
+      && childrenOf(agWin).length === 2,
+    `events=${String(agWin?.events?.length)} childSession=${String(childrenOf(agWin).length)} truncated=${String(agWin?.coverage?.truncatedEvents)}`);
+
+  const titleCanary = (manifest.canaryTargets ?? []).find((target) => target.params?.[0] === S.AG_RUN)?.canary;
+  check("agents-title-canary-absent",
+    titleCanary !== undefined && !JSON.stringify(agSnap).includes(titleCanary),
+    "title дочерней сессии не выходит в снимок");
+
   check("live-server-hygiene", live.initiated.length === 0 && live.stderr.length === 0,
     `инициативных=${String(live.initiated.length)}, stderr=${String(live.stderr.length)} байт`);
 } finally {
@@ -416,9 +581,15 @@ try {
 // завершённого хода — unknown (нулевое заполнение недопустимо). Снимок собирает
 // сервер через parseBoardSnapshotV1, поэтому успешный ответ уже валиден; здесь
 // дополнительно проверяем форму кольца явно.
+const HERMETIC_REGISTRY = {
+  // Герметичность: реестр машины в G4 не читается; только ручное число.
+  ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "",
+  ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: "",
+};
 const ringServer = await initServer({
   ZCODE_SESSION_DB_PATH: DIRS.profile1,
   ZCODE_LOT_MAP_CONTEXT_WINDOW: "200000",
+  ...HERMETIC_REGISTRY,
 });
 try {
   const ringMeasured = await ringServer.getBoard(A, "ring-measured");
@@ -449,7 +620,7 @@ try {
 }
 
 for (const [label, window] of [["unset", undefined], ["empty", ""], ["zero", "0"], ["negative", "-5"], ["not-a-number", "abc"]]) {
-  const envExtra = { ZCODE_SESSION_DB_PATH: DIRS.profile1 };
+  const envExtra = { ZCODE_SESSION_DB_PATH: DIRS.profile1, ...HERMETIC_REGISTRY };
   if (window !== undefined) envExtra.ZCODE_LOT_MAP_CONTEXT_WINDOW = window;
   const server = await initServer(envExtra);
   try {
@@ -459,6 +630,155 @@ for (const [label, window] of [["unset", undefined], ["empty", ""], ["zero", "0"
   } finally {
     await closeServer(server);
   }
+}
+
+// 1e. Подпись действия (0.3.4): только безопасные поля state.input, канарки
+// запрещённых полей не выходят в DTO. Имя модели: приоритет открытой строки,
+// запасное — последний завершённый main_turn; нормализация после последнего "/"
+// и без даты. Окно контекста: реестр ZCode (последнее совпадение), запасной
+// ручной номер; личный конфиг провайдеров не читается.
+const detailServer = await initServer({
+  ZCODE_SESSION_DB_PATH: DIRS.profile1,
+  ...HERMETIC_REGISTRY,
+  ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(out, "personal-config-canary.json"),
+});
+// Канарка персонального конфига: строка, которой нет в снимках и ответах.
+const PERSONAL_CANARY = "CANARY-PERSONAL-CONFIG";
+try {
+  writeFileSync(join(out, "personal-config-canary.json"), `{ "token": "${PERSONAL_CANARY}" }\n`);
+} catch {}
+
+const registryPath = join(out, "zcode-builtin-test.json");
+const registry = {
+  config: {
+    modelConfigRules: {
+      modelRules: [
+        { modelMatch: ".*", config: { properties: { contextWindow: 1_000_000 } } },
+        { modelMatch: ".*fallback.*", config: { properties: { contextWindow: 250_000 } } },
+        { modelMatch: ".*synth-fb-model.*", config: { properties: { contextWindow: 300_000 } } },
+      ],
+    },
+  },
+};
+writeFileSync(registryPath, JSON.stringify(registry));
+
+try {
+  const dtSnap = await detailServer.getBoard(DT, "detail-DT");
+  const detailOf = (labelKey) =>
+    dtSnap.snapshot?.events.find((event) => event.kind === "toolCall" && event.labelKey === labelKey)?.detail;
+  check("detail-bash-description", detailOf("tool.bash") === "Run the whole test suite",
+    `detail=${String(detailOf("tool.bash"))}`);
+  check("detail-read-last-two-path", detailOf("tool.file-read") === "tests/session.test.ts",
+    `detail=${String(detailOf("tool.file-read"))}`);
+  check("detail-write-path", detailOf("tool.file-write") === "src/index.ts",
+    `detail=${String(detailOf("tool.file-write"))}`);
+  check("detail-edit-path-fallback", detailOf("tool.file-edit") === "docs/readme.md",
+    `detail=${String(detailOf("tool.file-edit"))}`);
+  check("detail-webfetch-host-only", detailOf("tool.web-fetch") === "example.com",
+    `detail=${String(detailOf("tool.web-fetch"))}`);
+  check("detail-agent-description", detailOf("tool.agent") === "Review the diff",
+    `detail=${String(detailOf("tool.agent"))}`);
+  check("detail-skill-name", detailOf("tool.skill") === "teach",
+    `detail=${String(detailOf("tool.skill"))}`);
+  check("detail-grep-null", detailOf("tool.file-search") === undefined,
+    `detail=${String(detailOf("tool.file-search"))}`);
+  check("detail-websearch-null", detailOf("tool.web-search") === undefined,
+    `detail=${String(detailOf("tool.web-search"))}`);
+  const longDetails = (dtSnap.snapshot?.events ?? [])
+    .filter((event) => event.kind === "toolCall" && event.labelKey === "tool.bash" && (event.detail?.length ?? 0) >= 120)
+    .map((event) => event.detail);
+  check("detail-long-cleaned",
+    longDetails.length === 1 && longDetails[0]?.length === 120 && longDetails[0]?.endsWith("…") === true
+      && !longDetails[0]?.includes("\n") && !longDetails[0]?.includes("\u0007"),
+    `details=${JSON.stringify(longDetails.map((d) => d?.length))}`);
+  const dtText = JSON.stringify(dtSnap.snapshot);
+  check("detail-no-raw-args",
+    !dtText.includes("CANARY-PROMPT-TEXT") && !dtText.includes("CANARY-TOOL-ARGUMENTS")
+      && !dtText.includes("CANARY-TOOL-OUTPUT") && !dtText.includes("command") && !dtText.includes("pattern"),
+    "сырые аргументы/команды/шаблоны/output не входят в DTO");
+  check("detail-model-name-open-row", dtSnap.snapshot?.modelName === "synth-open-model",
+    `modelName=${String(dtSnap.snapshot?.modelName)}`);
+
+  const fbSnap = await detailServer.getBoard(FB, "detail-FB");
+  check("detail-model-name-fallback-normalized",
+    fbSnap.snapshot?.modelName === "synth-fb-model",
+    `modelName=${String(fbSnap.snapshot?.modelName)}`);
+  const f4Name = (await detailServer.getBoard(manifest.sessions.F4, "detail-F4")).snapshot?.modelName;
+  check("detail-model-name-absent-null", f4Name === undefined || f4Name === null,
+    `modelName=${String(f4Name)}`);
+  check("detail-personal-config-not-read", !JSON.stringify([dtSnap.snapshot, fbSnap.snapshot]).includes(PERSONAL_CANARY),
+    "личный конфиг провайдеров не попал в снимок");
+
+  // Окно по реестру: последнее совпадение; у DT — synth-fallback-model → 250000,
+  // у FB — synth-fb-model → 300000 (оба правила идут после «.*»).
+  const registryServer = await initServer({
+    ZCODE_SESSION_DB_PATH: DIRS.profile1,
+    ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: registryPath,
+    ZCODE_LOT_MAP_CONTEXT_WINDOW: "200000",
+    ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(out, "personal-config-canary.json"),
+  });
+  try {
+    const regDt = await registryServer.getBoard(DT, "registry-DT");
+    check("registry-window-last-match-A",
+      regDt.snapshot?.ring?.status === "measured" && regDt.snapshot.ring.numerator === 5000
+        && regDt.snapshot.ring.denominator === 250_000,
+      `ring=${JSON.stringify(regDt.snapshot?.ring)}`);
+    const regFb = await registryServer.getBoard(FB, "registry-FB");
+    check("registry-window-last-match-B",
+      regFb.snapshot?.ring?.status === "measured" && regFb.snapshot.ring.numerator === 7000
+        && regFb.snapshot.ring.denominator === 300_000,
+      `ring=${JSON.stringify(regFb.snapshot?.ring)}`);
+    check("registry-not-in-snapshot",
+      !JSON.stringify([regDt.snapshot, regFb.snapshot]).includes("zcode-builtin-test")
+        && !JSON.stringify([regDt.snapshot, regFb.snapshot]).includes(PERSONAL_CANARY),
+      "путь реестра и личный конфиг не попадают в снимок");
+    // Знаменатель меняется вместе с model_id завершённой строки (та же сессия).
+    const switchWriter = new DatabaseSync(DIRS.profile1);
+    switchWriter.prepare("UPDATE model_usage SET model_id = ? WHERE id = ?")
+      .run("provider/synth-fb-model-switch", "mu-dt-done");
+    switchWriter.close();
+    const switched = await registryServer.getBoard(DT, "registry-DT-switched");
+    check("registry-window-follows-model",
+      switched.snapshot?.ring?.status === "measured" && switched.snapshot.ring.denominator === 300_000,
+      `ring=${JSON.stringify(switched.snapshot?.ring)}`);
+    const switchBack = new DatabaseSync(DIRS.profile1);
+    switchBack.prepare("UPDATE model_usage SET model_id = ? WHERE id = ?").run("synth-fallback-model", "mu-dt-done");
+    switchBack.close();
+  } finally {
+    await closeServer(registryServer);
+  }
+
+  // Невалидный regex пропускаем; битый JSON и отсутствие файла — fallback на
+  // ручное число настройки.
+  const badRegexRegistry = join(out, "zcode-builtin-bad-regex.json");
+  writeFileSync(badRegexRegistry, JSON.stringify({
+    config: { modelConfigRules: { modelRules: [
+      { modelMatch: "[", config: { properties: { contextWindow: 123 } } },
+      { modelMatch: ".*fallback.*", config: { properties: { contextWindow: 250_000 } } },
+    ] } },
+  }));
+  const brokenRegistry = join(out, "zcode-builtin-broken.json");
+  writeFileSync(brokenRegistry, "{ not json");
+  for (const [label, path] of [["bad-regex", badRegexRegistry], ["broken-json", brokenRegistry], ["missing-file", join(out, "no-such-registry.json")]]) {
+    const server = await initServer({
+      ZCODE_SESSION_DB_PATH: DIRS.profile1,
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: path,
+      ZCODE_LOT_MAP_CONTEXT_WINDOW: "200000",
+    });
+    try {
+      const snap = await server.getBoard(DT, `registry-${label}`);
+      // Невалидный regex пропускается — работает следующее годное правило;
+      // битый/отсутствующий файл — fallback на ручное число настройки.
+      const expectedDenominator = label === "bad-regex" ? 250_000 : 200_000;
+      check(`registry-${label}-fallback`,
+        snap.snapshot?.ring?.status === "measured" && snap.snapshot.ring.denominator === expectedDenominator,
+        `ring=${JSON.stringify(snap.snapshot?.ring)}, ожидание D=${String(expectedDenominator)}`);
+    } finally {
+      await closeServer(server);
+    }
+  }
+} finally {
+  await closeServer(detailServer);
 }
 
 // 2. Два разных профильных файла: перекрёстных чтений нет.
@@ -483,23 +803,276 @@ try {
   await closeServer(prof2);
 }
 
-// 2b. Гейт профиля (этап 3.5): без подтверждённого пути БД — «профиль не
-// подтверждён» с нулём событий ДО открытия SQLite. Стандартный дефолтный файл
-// на этой машине существует, поэтому прежний homedir-дефолт вернул бы здесь
-// waiting/данные — совпадение с profile-unavailable доказывает отсутствие
-// подбора пути. Пустая строка env (форма default "" у userConfig) — тот же отказ.
-const unconf = await initServer({ ZCODE_SESSION_DB_PATH: "", ZCODE_SESSION_DB: "" });
+// 2b. Авто-режим (0.3.4): пустая настройка — кандидат
+// <home>\.zcode\cli\db\db.sqlite, но он принимается только с доказательством
+// принадлежности. Дом подменяем временным каталогом без файла: авто не находит
+// подтверждённую базу → profile-unavailable с нулём событий (не деградация).
+// Реальная база профиля не читается — запуск герметичен.
+const autoHomeEmpty = join(out, "auto-home-empty");
+mkdirSync(join(autoHomeEmpty, ".zcode", "cli", "db"), { recursive: true });
+const unconf = await initServer({
+  ZCODE_SESSION_DB_PATH: "",
+  ZCODE_SESSION_DB: "",
+  USERPROFILE: autoHomeEmpty,
+  HOME: autoHomeEmpty,
+});
 try {
   const snap = await unconf.getBoard(A, "unconfirmed");
   check("profile-gate-unconfirmed",
     snap.snapshot?.bind?.status === "failed" && snap.snapshot?.bind?.failReason === "profile-unavailable"
       && snap.snapshot?.mode === "unbound" && snap.snapshot?.events.length === 0 && snap.snapshot?.degrade === undefined,
-    "пустой env-путь → profile-unavailable, дефолтный файл не открывался");
+    "авто без файла кандидата → profile-unavailable, без деградации");
   const second = await unconf.getBoard("sess-g4-unknown-synth", "unconfirmed-second");
   check("profile-gate-stable", second.snapshot?.bind?.failReason === "profile-unavailable" && second.snapshot?.events.length === 0,
     "тот же отказ на повторном вызове — БД не искалась и не кэшировалась");
 } finally {
   await closeServer(unconf);
+}
+
+// 2c. Автодетект sessionDbPath (0.3.4): кандидат принимается только когда
+// session_id привязки найден в таблице session самого кандидата; явный путь
+// имеет приоритет; "off" — явный отказ. Все авто-запуски изолированы временным
+// домом (USERPROFILE/HOME), реальная база профиля не читается.
+const autoHome = join(out, "auto-home");
+const autoDbDir = join(autoHome, ".zcode", "cli", "db");
+mkdirSync(autoDbDir, { recursive: true });
+const autoCandidate = join(autoDbDir, "db.sqlite");
+copyDbWithSidecars(DIRS.profile1, autoCandidate);
+const autoEnv = { USERPROFILE: autoHome, HOME: autoHome };
+
+const auto = await initServer({ ZCODE_SESSION_DB_PATH: "", ZCODE_SESSION_DB: "", ...autoEnv });
+// Явный путь на ту же копию: эталон для (а) — мутации ранних проверок (живой
+// writer) не должны влиять на сравнение.
+const autoExplicit = await initServer({ ZCODE_SESSION_DB_PATH: autoCandidate, ZCODE_SESSION_DB: "", ...autoEnv });
+try {
+  // (а) авто, сессия есть → снимок равен снимку с явным путём.
+  const autoA = await auto.getBoard(A, "auto-A");
+  const explicitA = await autoExplicit.getBoard(A, "auto-explicit-A");
+  check("auto-session-found",
+    autoA.snapshot?.bind?.status === "ok" && autoA.snapshot?.availability === "ok"
+      && autoA.snapshot?.epoch === epochOf(A)
+      && multiset(autoA.snapshot?.events ?? []) === multiset(explicitA.snapshot?.events ?? []),
+    `авто: событий=${autoA.snapshot?.events.length}, epoch=${autoA.snapshot?.epoch}`);
+
+  // (ж) SHA-256 кандидата не меняется от ряда чтений.
+  const shaBefore = sha256File(autoCandidate);
+  for (let i = 0; i < 4; i += 1) await auto.getBoard(A, `auto-sha-${i}`);
+  const shaAfter = sha256File(autoCandidate);
+  check("auto-candidate-unchanged", shaBefore === shaAfter, `sha256 ${shaBefore.slice(0, 12)}…`);
+
+  // (б) авто, сессии нет в кандидате → profile-unavailable, ноль событий, станции unknown.
+  const autoD = await auto.getBoard(D, "auto-D");
+  check("auto-session-missing",
+    autoD.snapshot?.bind?.status === "failed" && autoD.snapshot?.bind?.failReason === "profile-unavailable"
+      && autoD.snapshot?.events.length === 0 && autoD.snapshot?.degrade === undefined
+      && autoD.snapshot?.stations.every((s) => s.status === "unknown"),
+    "нет сессии в кандидате → profile-unavailable, станции unknown");
+
+  // (е) соседняя база-канарейка с другим содержимым не подмешивается.
+  const canaryDb = join(autoDbDir, "other.sqlite");
+  copyDbWithSidecars(DIRS.profile1, canaryDb);
+  const canaryWriter = new DatabaseSync(canaryDb);
+  canaryWriter.prepare("INSERT INTO tool_usage (id, session_id, turn_id, tool_call_id, tool_name, approval_status, status, started_at, completed_at, duration_ms, cancelled_by_user) VALUES (?,?,NULL,?,?,?,?,?,?,?,0)")
+    .run(`tu-auto-canary-${Date.now()}`, A, `auto-canary-${Date.now()}`, "canary-other-db", "allowed", "done", Date.now(), Date.now(), 1);
+  canaryWriter.close();
+  const autoA2 = await auto.getBoard(A, "auto-A-canary");
+  check("auto-neighbour-not-read",
+    multiset(autoA2.snapshot?.events ?? []) === multiset(autoA.snapshot?.events ?? []),
+    "содержимое соседней базы не попало в снимок");
+  // Положительный контроль: канарейка видна при явном пути — значит она не пуста.
+  const canaryDirect = await initServer({ ZCODE_SESSION_DB_PATH: canaryDb, ZCODE_SESSION_DB: "", ...autoEnv });
+  try {
+    const canarySnap = await canaryDirect.getBoard(A, "canary-direct");
+    check("auto-neighbour-canary-control",
+      (canarySnap.snapshot?.events ?? []).length === explicitA.snapshot.events.length + 1,
+      `канарейка рядом видна при явном пути: ${canarySnap.snapshot?.events.length} событий`);
+  } finally {
+    await closeServer(canaryDirect);
+  }
+} finally {
+  await closeServer(auto);
+  await closeServer(autoExplicit);
+}
+
+// (в) авто, файла кандидата нет.
+const noFile = await initServer({
+  ZCODE_SESSION_DB_PATH: "", ZCODE_SESSION_DB: "", USERPROFILE: autoHomeEmpty, HOME: autoHomeEmpty,
+});
+try {
+  const snap = await noFile.getBoard(A, "auto-no-file");
+  check("auto-no-file",
+    snap.snapshot?.bind?.failReason === "profile-unavailable" && snap.snapshot?.events.length === 0,
+    "файла нет → profile-unavailable");
+} finally {
+  await closeServer(noFile);
+}
+
+// (г) файл есть, но не база или схема чужая → profile-unavailable без исключения.
+const garbageHome = join(out, "auto-home-garbage");
+mkdirSync(join(garbageHome, ".zcode", "cli", "db"), { recursive: true });
+writeFileSync(join(garbageHome, ".zcode", "cli", "db", "db.sqlite"), "not a database\n");
+const garbage = await initServer({
+  ZCODE_SESSION_DB_PATH: "", ZCODE_SESSION_DB: "", USERPROFILE: garbageHome, HOME: garbageHome,
+});
+try {
+  const snap = await garbage.getBoard(A, "auto-garbage");
+  check("auto-not-a-db",
+    snap.snapshot?.bind?.failReason === "profile-unavailable" && snap.snapshot?.events.length === 0 && snap.error === null,
+    "файл не база → profile-unavailable, процесс отвечает");
+} finally {
+  await closeServer(garbage);
+}
+
+const incHome = join(out, "auto-home-incompatible");
+mkdirSync(join(incHome, ".zcode", "cli", "db"), { recursive: true });
+copyDbWithSidecars(DIRS.incompatible, join(incHome, ".zcode", "cli", "db", "db.sqlite"));
+const incompatibleAuto = await initServer({
+  ZCODE_SESSION_DB_PATH: "", ZCODE_SESSION_DB: "", USERPROFILE: incHome, HOME: incHome,
+});
+try {
+  const snap = await incompatibleAuto.getBoard(A, "auto-incompatible");
+  check("auto-foreign-schema",
+    snap.snapshot?.bind?.failReason === "profile-unavailable" && snap.snapshot?.events.length === 0 && snap.error === null,
+    "схема чужая → profile-unavailable, без исключения");
+} finally {
+  await closeServer(incompatibleAuto);
+}
+
+// (д) off — явный отказ даже при существующем кандидате с сессией; регистр и
+// крайние пробелы не важны.
+for (const [label, value] of [["off", "off"], ["off-upper", "OFF"], ["off-spaced", "  Off  "]]) {
+  const off = await initServer({ ZCODE_SESSION_DB_PATH: value, ZCODE_SESSION_DB: "", ...autoEnv });
+  try {
+    const snap = await off.getBoard(A, `auto-off-${label}`);
+    check(`auto-off-${label}`,
+      snap.snapshot?.bind?.failReason === "profile-unavailable" && snap.snapshot?.events.length === 0,
+      `sessionDbPath="${value}" → profile-unavailable`);
+  } finally {
+    await closeServer(off);
+  }
+}
+
+// (з) явный путь при существующем кандидате: читается явный (профиль 2), а не
+// кандидат (профиль 1).
+const explicit = await initServer({ ZCODE_SESSION_DB_PATH: DIRS.profile2, ZCODE_SESSION_DB: "", ...autoEnv });
+try {
+  const dSnap = await explicit.getBoard(D, "explicit-over-candidate");
+  check("explicit-path-over-candidate",
+    multiset(dSnap.snapshot?.events ?? []) === EXPECTED_D && dSnap.snapshot?.epoch === epochOf(D),
+    "явный путь читается, кандидат игнорируется");
+  const aSnap = await explicit.getBoard(A, "explicit-over-candidate-a");
+  check("explicit-path-isolation",
+    aSnap.snapshot?.bind?.status === "waiting" && aSnap.snapshot.events.length === 0,
+    "сессия кандидата не подмешивается при явном пути");
+} finally {
+  await closeServer(explicit);
+}
+
+// 2d. Серверная вставка атрибута motion (0.3.4): настройка попадает в первый
+// тег <html> отданного ресурса ui://lot-map/panel.html. Стенд вставляет атрибут
+// сам, поэтому здесь — независимая проверка сервера; без настройки страница
+// побайтово равна файлу кандидата.
+const panelPath = join(dirname(serverPath), "..", "ui", "panel.html");
+const panelBytes = existsSync(panelPath) ? readFileSync(panelPath) : null;
+const readPanelResource = async (envExtra) => {
+  const server = await initServer(envExtra);
+  try {
+    const response = await server.request("resources/read", { uri: "ui://lot-map/panel.html" });
+    const entry = response.result?.contents?.[0];
+    return { text: typeof entry?.text === "string" ? entry.text : null, error: response.error ?? null };
+  } finally {
+    await closeServer(server);
+  }
+};
+// Подстроку data-lot-map-motion уже содержат CSS-правила страницы и бандл,
+// поэтому проверяем первый тег <html> — единственное место, куда сервер
+// вставляет атрибут.
+const htmlTagOf = (text) => {
+  const at = text.indexOf("<html");
+  if (at === -1) return null;
+  return text.slice(at, text.indexOf(">", at) + 1);
+};
+const occurrences = (text, needle) => text.split(needle).length - 1;
+
+for (const mode of ["always", "reduce"]) {
+  const served = await readPanelResource({ ZCODE_LOT_MAP_MOTION: mode });
+  const tag = served.text === null ? null : htmlTagOf(served.text);
+  check(`motion-attr-${mode}`,
+    served.error === null && tag !== null
+      && occurrences(tag, `data-lot-map-motion="${mode}"`) === 1
+      && occurrences(tag, "data-lot-map-motion") === 1,
+    `тег <html>: ${String(tag)}`);
+}
+
+// Булев переключатель motion (0.3.4-a7): хост подставляет "true"/"false"
+// строкой; true → always, ложные значения → атрибута нет.
+{
+  const served = await readPanelResource({ ZCODE_LOT_MAP_MOTION: "true" });
+  const tag = served.text === null ? null : htmlTagOf(served.text);
+  check("motion-attr-true",
+    served.error === null && tag !== null
+      && occurrences(tag, 'data-lot-map-motion="always"') === 1
+      && occurrences(tag, "data-lot-map-motion") === 1,
+    `тег <html>: ${String(tag)}`);
+}
+
+let falseyAbsent = panelBytes !== null;
+for (const value of ["false", "0", "off"]) {
+  const served = await readPanelResource({ ZCODE_LOT_MAP_MOTION: value });
+  const tag = served.text === null ? null : htmlTagOf(served.text);
+  const unchanged = panelBytes !== null && served.text !== null
+    && Buffer.compare(Buffer.from(served.text, "utf8"), panelBytes) === 0;
+  if (!(served.error === null && tag !== null && !tag.includes("data-lot-map-motion") && unchanged)) {
+    falseyAbsent = false;
+  }
+}
+check("motion-attr-falsey-absent", falseyAbsent,
+  "false/0/off → атрибута нет, страница побайтово равна файлу кандидата");
+
+for (const [label, value] of [["empty", ""], ["spaces", "   "], ["force", "force"], ["upper", "Always!"]]) {
+  const served = await readPanelResource({ ZCODE_LOT_MAP_MOTION: value });
+  const tag = served.text === null ? null : htmlTagOf(served.text);
+  const unchanged = panelBytes !== null && served.text !== null
+    && Buffer.compare(Buffer.from(served.text, "utf8"), panelBytes) === 0;
+  check(`motion-attr-${label}-absent`,
+    served.error === null && tag !== null && !tag.includes("data-lot-map-motion") && unchanged,
+    `тег <html>: ${String(tag)}, страница равна файлу кандидата: ${String(unchanged)}`);
+}
+
+// «Переменная не задана» — отдельный случай: окружение без ключа вообще.
+{
+  const saved = process.env.ZCODE_LOT_MAP_MOTION;
+  delete process.env.ZCODE_LOT_MAP_MOTION;
+  let served;
+  try {
+    served = await readPanelResource({});
+  } finally {
+    if (saved === undefined) delete process.env.ZCODE_LOT_MAP_MOTION;
+    else process.env.ZCODE_LOT_MAP_MOTION = saved;
+  }
+  const tag = served.text === null ? null : htmlTagOf(served.text);
+  const unchanged = panelBytes !== null && served.text !== null
+    && Buffer.compare(Buffer.from(served.text, "utf8"), panelBytes) === 0;
+  check("motion-attr-unset-absent",
+    served.error === null && tag !== null && !tag.includes("data-lot-map-motion") && unchanged,
+    `тег <html>: ${String(tag)}, страница равна файлу кандидата: ${String(unchanged)}`);
+}
+
+// Подпись под картой (0.3.4-a7): нормативное «наблюдаемое», без опечатки.
+// Бандл собран esbuild с charset ascii: кириллица в JS-строках экранирована
+// как \uXXXX, поэтому сначала раскрываем escape-последовательности — иначе
+// буквальной подстроки в файле нет и проверять нечего.
+{
+  const served = await readPanelResource({});
+  const text = (served.text ?? "").replace(
+    /\\u([0-9a-fA-F]{4})/g,
+    (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+  check("caption-spelling",
+    served.error === null
+      && text.includes("подсветка — наблюдаемое событие")
+      && !text.includes("наблюдённое"),
+    `подпись найдена: ${String(text.includes("подсветка — наблюдаемое событие"))}`);
 }
 
 // 3. Отсутствующая БД: явная деградация, без поиска другого файла.

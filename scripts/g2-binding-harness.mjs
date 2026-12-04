@@ -9,6 +9,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -51,9 +52,19 @@ const serverPath = serverArg === undefined
   ? DEFAULT_SERVER_PATH
   : (isAbsolute(serverArg) ? serverArg : resolve(root, serverArg));
 
+// 0.3.4: пустая настройка sessionDbPath — авто-режим, и без db= дочерний
+// сервер иначе взял бы кандидата из реального дома (на этой машине рабочий
+// профиль в том же аккаунте Windows). Дом всегда подменяем несуществующим путём
+// (каталог не создаётся): реальная база профиля не читается, запуск герметичен.
+const noHome = join(tmpdir(), "lot-map-g2-no-home");
 const child = spawn(process.execPath, [serverPath], {
   stdio: ["pipe", "pipe", "pipe"],
-  ...(dbPath === undefined ? {} : { env: { ...process.env, ZCODE_SESSION_DB_PATH: dbPath } }),
+  env: {
+    ...process.env,
+    USERPROFILE: noHome,
+    HOME: noHome,
+    ...(dbPath === undefined ? {} : { ZCODE_SESSION_DB_PATH: dbPath }),
+  },
 });
 let stderrText = "";
 child.stderr.on("data", (chunk) => {
@@ -121,7 +132,7 @@ try {
   });
   check(
     "h-init",
-    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === "0.3.3",
+    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === "0.3.4",
     `serverInfo=${JSON.stringify(initResult.result?.serverInfo)}`,
   );
   const caps = initResult.result?.capabilities ?? {};

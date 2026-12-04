@@ -50,14 +50,18 @@ function host() {
 
   const stations = "you model shell files browser network memory skills agents other".split(" ")
     .map((id) => ({ id, status: "idle", lastActivityAt: null }));
-  const event = (key, station, labelKey, label, second) => ({ key, station, labelKey, label, time: `12:00:${second}Z` });
-  const initialA = event("initial-a", "shell", "tool.bash", "Bash", "01");
-  const staleA = event("stale-a", "shell", "tool.bash", "Bash", "02");
-  const returnedA = event("returned-a", "browser", "tool.web-fetch", "WebFetch", "31");
-  const freshA = event("fresh-a", "files", "tool.file-read", "File read", "32");
-  const bFile = event("b-file", "files", "tool.file-read", "File read", "11");
-  const bWeb = event("b-web", "browser", "tool.web-fetch", "WebFetch", "12");
-  const freshB = event("fresh-b", "files", "tool.file-read", "File read", "13");
+  // label — то, что продукт покажет в строке: у сообщений пользователя это
+  // «новое сообщение», у toolCall без detail — подпись labelKey (0.3.4). У
+  // станций с совпадающей запасной подписью повтор станции не выводится
+  // (правки приёмки 0.3.4), поэтому initial-a/stale-a/b-* — такие станции.
+  const event = (key, station, labelKey, second) => ({ key, station, labelKey, time: `12:00:${second}Z` });
+  const initialA = event("initial-a", "memory", "station.memory", "01");
+  const staleA = event("stale-a", "memory", "station.memory", "02");
+  const returnedA = event("returned-a", "you", "station.you", "31");
+  const freshA = event("fresh-a", "model", "station.model", "32");
+  const bFile = event("b-file", "files", "tool.file-read", "11");
+  const bWeb = event("b-web", "you", "station.you", "12");
+  const freshB = event("fresh-b", "browser", "tool.web-fetch", "13");
 
   function board(chat, revision, events) {
     return {
@@ -79,9 +83,36 @@ function host() {
     };
   }
 
+  // Лента «новые сверху» (0.3.4): DOM-порядок — обратный хронологическому.
+  // Строка: локальное время · станция · подпись · статус (времена считаем той
+  // же формулой, что продукт: Date.parse + Intl локального пояса).
+  const STATION_EN = {
+    you: "You", model: "Model", shell: "Shell", files: "Files", browser: "Browser",
+    network: "Network", memory: "Memory", skills: "Skills", agents: "Agents", other: "Other",
+  };
+  const localTime = new Intl.DateTimeFormat(undefined, {
+    hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  // Продукт больше не дублирует станцию: у toolCall без detail подпись —
+  // локализованный labelKey, и если она совпадает со станцией, строка лишь
+  // «время · станция · статус» (0.3.4, правки приёмки). Здесь у всех событий
+  // kind=toolCall без detail, поэтому ожидание — без лишнего слова.
+  const LABEL_EN = {
+    "station.you": "You", "station.model": "Model", "station.shell": "Shell", "station.files": "Files",
+    "station.browser": "Browser", "station.network": "Network", "station.memory": "Memory",
+    "station.skills": "Skills", "station.agents": "Agents", "station.other": "Other",
+    "tool.file-read": "File read", "tool.web-fetch": "WebFetch",
+  };
   const expected = (chat, revision, events) => ({
     status: "ready", binding: `epoch=synthetic-${chat} rev=${revision}`,
-    events: events.map(({ time, label }) => `${time} ${label} done`),
+    events: [...events].reverse().map(({ time, labelKey, station }) => {
+      const clock = localTime.format(new Date(`2026-11-29T${time}`));
+      const stationLabel = STATION_EN[station] ?? station;
+      const detail = LABEL_EN[labelKey] ?? "";
+      return detail === "" || detail === stationLabel
+        ? `${clock} ${stationLabel} done`
+        : `${clock} ${stationLabel} ${detail} done`;
+    }),
   });
   const matches = (actual, target) => JSON.stringify(actual) === JSON.stringify(target);
 
@@ -172,6 +203,14 @@ function host() {
     log("hold-A-reply", { id: held.id });
 
     const atB = expected("B", 1, [bFile, bWeb]);
+    // Обе формы строки: «время · станция · статус» (3 слова) и «время ·
+    // станция · подпись · статус» (4 слова, настоящая подпись WebFetch);
+    // «File read» даёт пять слов — двухсловная подпись.
+    const wordCounts = [...atB.events, ...expected("B", 2, [bFile, bWeb, freshB]).events]
+      .map((line) => line.split(" ").length);
+    if (!wordCounts.includes(3) || !wordCounts.includes(4)) {
+      throw new Error(`Expected line forms missing: word counts ${JSON.stringify(wordCounts)}`);
+    }
     notifyBoard(board("B", 1, [bFile, bWeb]));
     await waitForBoard(atB);
     const returnToA = caseName === "a-b-a";

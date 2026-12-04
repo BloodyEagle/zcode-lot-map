@@ -50,6 +50,61 @@ const RADIAL_STATIONS: ReadonlyArray<Exclude<StationId, "model">> = STATION_ORDE
 );
 
 const round1 = (value: number): number => Math.round(value * 10) / 10;
+/** Координата SVG с точностью десятых — как в оригинале. */
+const n1 = (value: number): string => String(round1(value));
+/** Момент на «часах» SVG: отрицательный — прошлое, положительный — будущее. */
+const clockSec = (ms: number): string => `${(ms / 1000).toFixed(3)}s`;
+
+// Тайминги оригинала (hooks/draw.ts, MIT) — перенесены вместе с функциями.
+const PULSE_MS = 800;
+const RIPPLE_MS = 450;
+const GLOW_MS = 3200;
+const DONE_MS = 1100;
+const TRAIL_STOPS = 7;
+const TRAIL_HOLD_MS = 40_000;
+const TRAIL_FADE_MS = 20_000;
+/** Изгиб звена маршрута по числу станций между концами. */
+const BEND: readonly number[] = [0.5, 0.5, 0.4, 0.45, 0.55, 0.75];
+
+/** Окружность из двух дуг — строительная единица иконок оригинала. */
+function ringPath(x: number, y: number, r: number): string {
+  return `M${n1(x - r)} ${n1(y)}a${n1(r)} ${n1(r)} 0 1 0 ${n1(2 * r)} 0a${n1(r)} ${n1(r)} 0 1 0 ${n1(-2 * r)} 0`;
+}
+
+/**
+ * Иконки станций — пути оригинала (hooks/setup.ts, MIT), одна строка `d` на
+ * иконку. Сопоставление id: network→web, other→hooks, остальные — по имени.
+ */
+const STATION_ICONS: Readonly<Record<StationId, string>> = {
+  you: `${ringPath(0, -3.6, 3.4)}M-6.5 8c0-4 3-6.2 6.5-6.2s6.5 2.2 6.5 6.2`,
+  model:
+    "M-5 -5h10v10h-10zM-2 -8.5v3.5M2 -8.5v3.5M-2 5v3.5M2 5v3.5M-8.5 -2h3.5M-8.5 2h3.5M5 -2h3.5M5 2h3.5",
+  memory: `M-5 4.5L0 -5L6 3.5M-5 4.5L6 3.5${ringPath(-5, 4.5, 2.1)}${ringPath(0, -5, 2.1)}${ringPath(6, 3.5, 2.1)}`,
+  files: "M-5.5 -8h7.5l3.5 3.5v12.5h-11zM2 -8v3.5h3.5",
+  shell: "M-7.5 -5l5 5l-5 5M0 6h7.5",
+  network: `${ringPath(0, 0, 7.8)}M-7.8 0h15.6M0 -7.8c-4.2 4.2 -4.2 11.4 0 15.6M0 -7.8c4.2 4.2 4.2 11.4 0 15.6`,
+  browser: "M-8.5 -6.5h17v13h-17zM-8.5 -2.8h17M-6.3 -4.7h.1M-3.8 -4.7h.1",
+  agents: `M0 -4v3.5M0 -.5L-6 4M0 -.5L6 4${ringPath(0, -6, 2.1)}${ringPath(-6.5, 5.5, 2.1)}${ringPath(6.5, 5.5, 2.1)}`,
+  skills: "M1.5 -8.5L-5.5 1h4.5l-1.5 7.5l7.5 -9.8h-4.5z",
+  other: `M2.5 -5.5v8a4.2 4.2 0 1 1 -8.4 0v-1.5${ringPath(2.5, -7.3, 1.8)}`,
+};
+
+/** Где прямая от `from` к `to` встречается с окружностью радиуса `r` вокруг `from`. */
+function edgePoint(from: Point, to: Point, r: number): Point {
+  const d = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+  return { x: from.x + ((to.x - from.x) * r) / d, y: from.y + ((to.y - from.y) * r) / d };
+}
+
+/** Та же линия, сдвинутая поперёк — так несколько пульсов летят рядом. */
+function asidePoints(a: Point, b: Point, off: number): [Point, Point] {
+  const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const dx = (-(b.y - a.y) * off) / d;
+  const dy = ((b.x - a.x) * off) / d;
+  return [
+    { x: a.x + dx, y: a.y + dy },
+    { x: b.x + dx, y: b.y + dy },
+  ];
+}
 
 function widePositions(): Record<StationId, Point> {
   const positions = { model: { ...WIDE_CENTER } } as Record<StationId, Point>;
@@ -75,6 +130,10 @@ const COMPACT_RX = 136;
 const COMPACT_RY = 124;
 const COMPACT_NODE_RADIUS = 15;
 const COMPACT_CORE_RADIUS = 30;
+
+/** Радиус сердцевины для радиальной компоновки. */
+const coreRadiusOf = (layout: MapLayout): number =>
+  layout === "wide" ? WIDE_CORE_RADIUS : COMPACT_CORE_RADIUS;
 
 function compactPositions(): Record<StationId, Point> {
   const positions = { model: { ...COMPACT_CENTER } } as Record<StationId, Point>;
@@ -142,7 +201,7 @@ const EDGE_PAIRS: ReadonlyArray<readonly [StationId, StationId]> = [
 export interface MapStrings {
   readonly mapLabel: string;
   readonly station: Readonly<Record<StationId, string>>;
-  /** Агрегат станции — используется, когда наблюдённых событий нет. */
+  /** Агрегат станции — используется, когда наблюдаемых событий нет. */
   readonly status: Readonly<Record<StationStatus, string>>;
   /** Точное состояние последнего события: работа/готово/ошибка/отказ/частично. */
   readonly eventStatus: Readonly<Record<EventStatus, string>>;
@@ -184,8 +243,10 @@ export interface MapRenderOptions {
   readonly layout: MapLayout;
   /** Фактическая ширина окна: она же ширина viewBox узкой компоновки. */
   readonly width: number;
-  /** «Сейчас» для стрелок часов и гашения трассы маршрута. */
+  /** «Сейчас» для стрелок часов, ореолов и гашения трассы маршрута. */
   readonly nowMs: number;
+  /** Имя работающей модели для центра; null — локализованное «Модель». */
+  readonly modelName: string | null;
   /**
    * Доля заполнения кольца контекста (min(N/D, 1)); null — кольцо не рисуем.
    * Только измеренное кольцо: «нет данных» не превращается в нулевую дугу.
@@ -299,20 +360,25 @@ export function computeMotion(
 
 /** Собирает SVG-карту из снимка. Текст — только из закрытых словарей подписей. */
 export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOptions): SVGSVGElement {
-  const { strings, motion, answerRing, reducedMotion, layout, width, nowMs, ringFraction } = options;
+  const { strings, motion, answerRing, reducedMotion, layout, width, nowMs, ringFraction, modelName } =
+    options;
   const statusById = new Map(snapshot.stations.map((station) => [station.id, station.status]));
-  // Состояние узла — по последнему наблюдённому событию станции (события в
+  // Состояние узла — по последнему наблюдаемому событию станции (события в
   // снимке хронологические); без событий — «нет данных», а не «покой».
   const lastEventStatus = new Map<StationId, EventStatus>();
   const runningCount = {} as Record<StationId, number>;
+  /** Самое раннее начало выполняющейся работы — фаза расходящегося кольца. */
   const runningStartedAt = {} as Record<StationId, number | null>;
   const alertCount = {} as Record<StationId, number>;
   const stationEventTotal = {} as Record<StationId, number>;
+  /** Время последнего события станции — для ореола «недавно работала». */
+  const lastEventAt = {} as Record<StationId, number | null>;
   for (const id of STATION_ORDER) {
     runningCount[id] = 0;
     runningStartedAt[id] = null;
     alertCount[id] = 0;
     stationEventTotal[id] = 0;
+    lastEventAt[id] = null;
   }
   // Граница хода — последнее сообщение пользователя (kind=userMessage), а не
   // любое событие станции «Вы»: toolCall на «Вы» (AskUserQuestion) не должен
@@ -330,13 +396,20 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     lastEventStatus.set(event.station, event.status);
     stationEventTotal[event.station] += 1;
     const time = event.startedAt ?? event.endedAt;
+    if (time !== null) {
+      const timeMs = Date.parse(time);
+      if (Number.isFinite(timeMs)) {
+        const known = lastEventAt[event.station];
+        if (known === null || timeMs > known) lastEventAt[event.station] = timeMs;
+      }
+    }
     if (event.status === "running") {
       runningCount[event.station] += 1;
       if (event.startedAt !== null) {
         const startedMs = Date.parse(event.startedAt);
         if (Number.isFinite(startedMs)) {
           const known = runningStartedAt[event.station];
-          if (known === null || startedMs > known) runningStartedAt[event.station] = startedMs;
+          if (known === null || startedMs < known) runningStartedAt[event.station] = startedMs;
         }
       }
     } else if (
@@ -406,45 +479,144 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     svg.append(contours);
   }
 
-  // Трасса маршрута: последние не более пяти станций по хронологии, без «Вы»
-  // и «Модели». Звено рождается вместе со своим событием; держится 40 с и
-  // гаснет за 20 с (общая жизнь 60 с, отрицательная задержка по возрасту).
+  // Трасса маршрута (0.3.4, как в оригинале): последние TRAIL_STOPS станций по
+  // хронологии, подряд идущие повторы схлопываются, «Модель» исключена, «Вы»
+  // включена. Звено — квадратичная кривая через точку изгиба; держится 40 с и
+  // гаснет за 20 с (SMIL от времени события, не от задержки рендера).
   const routeVisits: Array<{ station: StationId; time: string }> = [];
   for (const event of snapshot.events) {
-    if (event.station === "you" || event.station === "model") continue;
+    if (event.station === "model") continue;
     const time = event.startedAt ?? event.endedAt;
     if (time === null) continue;
     const last = routeVisits[routeVisits.length - 1];
     if (last !== undefined && last.station === event.station) last.time = time;
     else routeVisits.push({ station: event.station, time });
   }
-  const routeTrace = routeVisits.slice(-5);
+  const routeTrace = routeVisits.slice(-TRAIL_STOPS);
+  const radialIndex = (id: StationId): number => RADIAL_STATIONS.indexOf(id as Exclude<StationId, "model">);
+  const ringAt = (angle: number, factor = 1): Point => ({
+    x: round1(
+      (layout === "wide" ? WIDE_CENTER.x : COMPACT_CENTER.x) +
+        (layout === "wide" ? WIDE_RX : COMPACT_RX) * factor * Math.sin(angle),
+    ),
+    y: round1(
+      (layout === "wide" ? WIDE_CENTER.y : COMPACT_CENTER.y) -
+        (layout === "wide" ? WIDE_RY : COMPACT_RY) * factor * Math.cos(angle),
+    ),
+  });
+  const turnAngle = (index: number): number => (index * 2 * Math.PI) / RADIAL_STATIONS.length;
+  const nodeForCurve = layout === "wide" ? WIDE_NODE_RADIUS : COMPACT_NODE_RADIUS;
+  /** Звено маршрута: кривая через точку изгиба, концы обрезаны по окружностям узлов. */
+  const legPath = (fromIndex: number, toIndex: number): { d: string; end: Point } => {
+    const n = RADIAL_STATIONS.length;
+    let steps = (((toIndex - fromIndex) % n) + n) % n;
+    if (steps > n / 2) steps -= n;
+    const bendFactor = BEND[Math.abs(steps)] ?? 0.5;
+    const bend = ringAt(turnAngle(fromIndex + steps / 2), bendFactor);
+    const a = edgePoint(positions[RADIAL_STATIONS[fromIndex]!], bend, nodeForCurve + 4);
+    const b = edgePoint(positions[RADIAL_STATIONS[toIndex]!], bend, nodeForCurve + 4);
+    return { d: `M${n1(a.x)} ${n1(a.y)}Q${n1(bend.x)} ${n1(bend.y)} ${n1(b.x)} ${n1(b.y)}`, end: b };
+  };
   if (routeTrace.length > 1) {
     const route = svgEl("g", { class: "map-route" });
-    for (let index = 1; index < routeTrace.length; index += 1) {
-      const from = routeTrace[index - 1];
-      const to = routeTrace[index];
+    for (let k = 1; k < routeTrace.length; k += 1) {
+      const from = routeTrace[k - 1]!;
+      const to = routeTrace[k]!;
+      const toMs = Date.parse(to.time);
+      const age = Number.isFinite(toMs) ? nowMs - toMs : 0;
+      if (age >= TRAIL_HOLD_MS + TRAIL_FADE_MS) continue;
+      const opacity = n1(0.12 + (0.5 * k) / (routeTrace.length - 1));
+      const isHead = k === routeTrace.length - 1;
+      const curved = layout !== "narrow";
+      const leg = curved
+        ? legPath(radialIndex(from.station), radialIndex(to.station))
+        : { d: straightPath(positions[from.station], positions[to.station]), end: positions[to.station] };
+      const d = leg.d;
       const link = svgEl("path", {
         class: "map-route-link",
-        d: straightPath(positions[from.station], positions[to.station]),
-        pathLength: "100",
+        d,
+        fill: "none",
+        "stroke-width": isHead ? "1.5" : "1.1",
+        "stroke-linecap": "round",
+        opacity,
+        ...(isHead && !reducedMotion
+          ? { pathLength: "1", "stroke-dasharray": "1 1", "stroke-dashoffset": "1" }
+          : {}),
       });
       if (!reducedMotion) {
-        const ageSec = Math.max(0, (nowMs - Date.parse(to.time)) / 1000);
-        link.setAttribute("style", `animation-delay: -${ageSec.toFixed(3)}s;`);
+        link.append(
+          svgEl("animate", {
+            attributeName: "opacity",
+            values: `${opacity};0`,
+            begin: clockSec(TRAIL_HOLD_MS - age),
+            dur: clockSec(TRAIL_FADE_MS),
+            fill: "freeze",
+          }),
+        );
+        if (isHead) {
+          link.append(
+            svgEl("animate", {
+              attributeName: "stroke-dashoffset",
+              values: "1;0",
+              begin: clockSec(toMs - nowMs),
+              dur: ".5s",
+              fill: "freeze",
+            }),
+          );
+        }
       }
       route.append(link);
+      if (isHead) {
+        const end = leg.end;
+        const dot = svgEl("circle", {
+          class: "map-route-dot",
+          cx: n1(end.x),
+          cy: n1(end.y),
+          r: "2.4",
+          opacity: ".85",
+        });
+        if (!reducedMotion) {
+          dot.append(
+            svgEl("animate", {
+              attributeName: "opacity",
+              values: ".85;0",
+              begin: clockSec(TRAIL_HOLD_MS - age),
+              dur: clockSec(TRAIL_FADE_MS),
+              fill: "freeze",
+            }),
+          );
+        }
+        route.append(dot);
+      }
     }
     svg.append(route);
   }
 
   const changed = motion?.changed ?? null;
   const edges = svgEl("g", { class: "map-edges" });
+  // Спицы: от ступицы ядра (core+8) до края узла; износ — по числу событий
+  // станции (log2), поверх базовой линии — цветная линия той же толщины.
+  // Спица «Вы — Модель» — от края узла «Вы» до ступицы ядра: у этой пары
+  // конец `to` — само ядро, и прежняя формула давала путь нулевой длины (0.3.4).
+  const radial = layout !== "narrow";
+  const corePoint = positions.model;
+  const hubRadius = layout === "wide" ? WIDE_CORE_RADIUS + 8 : COMPACT_CORE_RADIUS + 8;
   for (const [from, to] of EDGE_PAIRS) {
     const active = changed !== null && edgeIsActive(from, to, changed);
-    const d =
-      layout === "narrow" ? narrowEdgePath(from, to, positions) : straightPath(positions[from], positions[to]);
-    const wornWidth = round1(1.5 + (2.5 * Math.min(stationEventTotal[to], 40)) / 40);
+    const d = radial
+      ? (() => {
+          const fromYou = from === "you";
+          const a = fromYou
+            ? edgePoint(positions[from], corePoint, radius)
+            : edgePoint(corePoint, positions[to], hubRadius);
+          const b = fromYou
+            ? edgePoint(corePoint, positions[from], hubRadius)
+            : edgePoint(positions[to], corePoint, radius);
+          return `M${n1(a.x)} ${n1(a.y)}L${n1(b.x)} ${n1(b.y)}`;
+        })()
+      : narrowEdgePath(from, to, positions);
+    const worn = Math.min(1, Math.log2(1 + stationEventTotal[to]) / 7);
+    const wornWidth = round1(1 + 2.6 * worn);
     const edge = svgEl("path", {
       class: active ? "map-edge is-highlight" : "map-edge",
       d,
@@ -452,111 +624,163 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     });
     edge.setAttribute("style", `--edge-w: ${String(wornWidth)}px;`);
     edges.append(edge);
+    if (worn > 0) {
+      const overlay = svgEl("path", {
+        class: "map-edge-worn",
+        d,
+        "data-station": to,
+      });
+      overlay.setAttribute(
+        "style",
+        `--edge-w: ${String(wornWidth)}px; opacity: ${n1(worn * 0.55)};`,
+      );
+      edges.append(overlay);
+    }
   }
   svg.append(edges);
 
   const corePosition = positions.model;
 
-  // Измеренное кольцо контекста: статичная тонкая дуга вокруг ядра (не анимация —
-  // prefers-reduced-motion её не убирает). Доля — min(N/D, 1); при «нет данных»
-  // дуги нет, чтобы нулевое заполнение не выдавалось за измерение.
-  if (ringFraction !== null && layout !== "narrow") {
-    const coreRadius = layout === "wide" ? WIDE_CORE_RADIUS : COMPACT_CORE_RADIUS;
-    const fraction = Math.min(Math.max(ringFraction, 0), 1);
-    const arc = svgEl("circle", {
-      class: "map-ring-arc",
-      cx: String(corePosition.x),
-      cy: String(corePosition.y),
-      r: String(coreRadius + 6),
-      pathLength: "100",
-      transform: `rotate(-90 ${String(corePosition.x)} ${String(corePosition.y)})`,
-    });
-    arc.setAttribute("style", `stroke-dasharray: ${String(round1(fraction * 100))} 100;`);
-    svg.append(arc);
-  }
-
-  // Линейные иконки станций: одна-две фигуры, цвет контура берётся от класса
+  // Линейные иконки станций: путь оригинала, цвет контура берётся от класса
   // состояния узла (CSS), заливки нет.
   const iconFor = (id: StationId): SVGGElement => {
     const icon = svgEl("g", { class: "map-node-icon" }) as SVGGElement;
-    const add = (tag: string, attrs: Readonly<Record<string, string>>): void => {
-      icon.append(svgEl(tag, attrs));
-    };
-    switch (id) {
-      case "you":
-        add("circle", { cx: "0", cy: "-3.5", r: "3" });
-        add("path", { d: "M -6 7 Q 0 1 6 7" });
-        break;
-      case "model":
-        add("path", { d: "M 0 -8 L 2.2 -2.2 L 8 0 L 2.2 2.2 L 0 8 L -2.2 2.2 L -8 0 L -2.2 -2.2 Z" });
-        break;
-      case "shell":
-        add("path", { d: "M -5 4 L -1 0 L -5 -4" });
-        add("path", { d: "M 1 5 L 6 5" });
-        break;
-      case "files":
-        add("rect", { x: "-5", y: "-7", width: "10", height: "14" });
-        add("path", { d: "M -5 -2 L 5 -2" });
-        break;
-      case "browser":
-        add("circle", { cx: "0", cy: "0", r: "7" });
-        add("path", { d: "M -7 0 L 7 0 M 0 -7 L 0 7" });
-        break;
-      case "network":
-        add("circle", { cx: "-5", cy: "4", r: "1.6" });
-        add("circle", { cx: "5", cy: "4", r: "1.6" });
-        add("circle", { cx: "0", cy: "-4", r: "1.6" });
-        add("path", { d: "M -3.8 3.2 L -1 0.4 M 3.8 3.2 L 1 0.4" });
-        break;
-      case "memory":
-        add("rect", { x: "-6", y: "-5", width: "12", height: "10" });
-        add("path", { d: "M -3 -5 L -3 -8 M 0 -5 L 0 -8 M 3 -5 L 3 -8" });
-        break;
-      case "skills":
-        add("path", { d: "M 1 -8 L -4 1 L 0 1 L -1 8 L 4 -1 L 0 -1 Z" });
-        break;
-      case "agents":
-        add("circle", { cx: "-3.2", cy: "0", r: "3.4" });
-        add("circle", { cx: "3.2", cy: "0", r: "3.4" });
-        break;
-      case "other":
-        add("circle", { cx: "-4.5", cy: "0", r: "1.3" });
-        add("circle", { cx: "0", cy: "0", r: "1.3" });
-        add("circle", { cx: "4.5", cy: "0", r: "1.3" });
-        break;
-    }
+    icon.append(svgEl("path", { d: STATION_ICONS[id], "stroke-width": "1.25" }));
     return icon;
   };
 
-  // Пульс «туда»/«обратно»: светящаяся точка летит от ядра к станции и но́зад.
-  // В узкой компоновке ветка идёт по магистрали, затем по короткому отводу.
-  const pulse = (
+  // Пульс «туда» (0.3.4, как в оригинале): три кружка с хвостом летят от ядра
+  // к станции по линии спицы; цвет — CSS (.map-pulse / --error). Начало всегда
+  // 0: событие, увиденное через опрос 2 с, должно долететь (осознанное
+  // отклонение от оригинала с поправкой на возраст).
+  const pulsePath = (a: Point, b: Point): string => `M${n1(a.x)} ${n1(a.y)}L${n1(b.x)} ${n1(b.y)}`;
+  const pulseGroup = (
     station: StationId,
+    a: Point,
+    b: Point,
     direction: "out" | "back",
-    delayMs: number,
     failed: boolean,
-  ): SVGCircleElement => {
-    const node = positions[station];
-    const fromX = direction === "out" ? corePosition.x : node.x;
-    const fromY = direction === "out" ? corePosition.y : node.y;
-    const dx = direction === "out" ? node.x - corePosition.x : corePosition.x - node.x;
-    const dy = direction === "out" ? node.y - corePosition.y : corePosition.y - node.y;
-    const branch = layout === "narrow" && Math.abs(dx) > 0.5;
+  ): SVGGElement => {
     const classes = ["map-pulse", `map-pulse--${direction}`];
-    if (branch) classes.push("map-pulse--branch");
+    if (station === "memory") classes.push("map-pulse--memory");
+    if (layout === "narrow" && Math.abs(b.x - a.x) > 0.5) classes.push("map-pulse--branch");
     if (direction === "back" && failed) classes.push("map-pulse--error");
-    const dot = svgEl("circle", {
-      class: classes.join(" "),
-      cx: String(fromX),
-      cy: String(fromY),
-      r: "3",
+    const group = svgEl("g", { class: classes.join(" ") }) as SVGGElement;
+    if (direction === "back") {
+      // Возврат — один кружок, без хвоста.
+      const dot = svgEl("circle", { r: "2.6", opacity: "0" });
+      dot.append(
+        svgEl("animateMotion", { path: pulsePath(a, b), begin: "0s", dur: clockSec(PULSE_MS), fill: "freeze" }),
+      );
+      dot.append(
+        svgEl("animate", {
+          attributeName: "opacity",
+          values: "1;1;0",
+          keyTimes: "0;.82;1",
+          begin: "0s",
+          dur: clockSec(PULSE_MS),
+          fill: "freeze",
+        }),
+      );
+      group.append(dot);
+      return group;
+    }
+    for (let k = 0; k < 3; k += 1) {
+      const peak = n1(1 - 0.36 * k);
+      const begin = k === 0 ? "0s" : `-${(0.045 * k).toFixed(3)}s`;
+      const dot = svgEl("circle", { r: n1(3.8 * (1 - 0.27 * k)), opacity: "0" });
+      dot.append(
+        svgEl("animateMotion", { path: pulsePath(a, b), begin, dur: clockSec(PULSE_MS), fill: "freeze" }),
+      );
+      dot.append(
+        svgEl("animate", {
+          attributeName: "opacity",
+          values: `${peak};${peak};0`,
+          keyTimes: "0;.82;1",
+          begin,
+          dur: clockSec(PULSE_MS),
+          fill: "freeze",
+        }),
+      );
+      group.append(dot);
+    }
+    return group;
+  };
+
+  /** Рябь в точке прилёта — в момент прилёта (PULSE_MS). */
+  const rippleCircle = (at: Point, nodeRadiusValue: number, failed: boolean): SVGCircleElement => {
+    const circle = svgEl("circle", {
+      class: failed ? "map-ripple map-ripple--error" : "map-ripple",
+      cx: n1(at.x),
+      cy: n1(at.y),
+      r: n1(nodeRadiusValue),
+      opacity: "0",
     }) as SVGCircleElement;
-    dot.setAttribute(
-      "style",
-      `--dx: ${String(round1(dx))}px; --dy: ${String(round1(dy))}px; animation-delay: ${String(delayMs)}ms;`,
+    circle.append(
+      svgEl("animate", {
+        attributeName: "r",
+        values: `${n1(nodeRadiusValue)};${n1(nodeRadiusValue + 11)}`,
+        begin: clockSec(PULSE_MS),
+        dur: clockSec(RIPPLE_MS),
+        fill: "freeze",
+      }),
     );
-    dot.addEventListener("animationend", () => dot.remove());
-    return dot;
+    circle.append(
+      svgEl("animate", {
+        attributeName: "opacity",
+        values: ".7;0",
+        begin: clockSec(PULSE_MS),
+        dur: clockSec(RIPPLE_MS),
+        fill: "freeze",
+      }),
+    );
+    return circle;
+  };
+
+  /** Вспышка-луч вдоль спицы в момент старта вызова. */
+  const beamLine = (a: Point, b: Point, failed: boolean): SVGLineElement => {
+    const line = svgEl("line", {
+      class: failed ? "map-beam map-beam--error" : "map-beam",
+      x1: n1(a.x),
+      y1: n1(a.y),
+      x2: n1(b.x),
+      y2: n1(b.y),
+      opacity: "0",
+    }) as SVGLineElement;
+    line.append(
+      svgEl("animate", {
+        attributeName: "opacity",
+        values: ".75;0",
+        begin: "0s",
+        dur: clockSec(GLOW_MS / 2),
+        fill: "freeze",
+      }),
+    );
+    return line;
+  };
+
+  /**
+   * Путь пульса и концы луча. Радиальные компоновки: от ступицы ядра до края
+   * узла. Узкая: магистраль, затем отвод (ломаная линия — animateMotion её
+   * проходит целиком).
+   */
+  const pulseGeometry = (
+    id: StationId,
+  ): { readonly d: string; readonly from: Point; readonly to: Point; readonly rim: Point } => {
+    const node = positions[id];
+    if (layout === "narrow") {
+      const trunk = positions.model;
+      const offTrunk = Math.abs(node.x - trunk.x) > 0.5;
+      const mid = { x: trunk.x, y: node.y };
+      const d = offTrunk
+        ? `M${n1(trunk.x)} ${n1(trunk.y)}L${n1(mid.x)} ${n1(mid.y)}L${n1(node.x)} ${n1(node.y)}`
+        : `M${n1(trunk.x)} ${n1(trunk.y)}L${n1(node.x)} ${n1(node.y)}`;
+      return { d, from: trunk, to: node, rim: node };
+    }
+    const hub = layout === "wide" ? WIDE_CORE_RADIUS + 8 : COMPACT_CORE_RADIUS + 8;
+    const a = edgePoint(corePosition, node, hub);
+    const b = edgePoint(node, corePosition, radius);
+    return { d: pulsePath(a, b), from: a, to: b, rim: node };
   };
 
   const nodes = svgEl("g", { class: "map-nodes" });
@@ -577,12 +801,149 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     }
 
     const title = svgEl("title", {});
-    title.textContent = `${strings.station[id]} — ${nodeState(id, status)}`;
+    const titleName = isCore ? modelName ?? strings.station.model : strings.station[id];
+    title.textContent = `${titleName} — ${nodeState(id, status)}`;
     group.append(title);
 
-    const icon = iconFor(id);
-    icon.setAttribute("transform", `translate(${String(position.x)} ${String(position.y)})`);
-    group.append(icon);
+    // Слои узла (снизу вверх): подложка (ореол/дуги) → кольцо → ядро → иконка →
+    // орбита/бейджи → подписи. Иконка обязана идти после заливки кольца, иначе
+    // её закрывает круг; ореол и дуги — до кольца, иначе ореол подкрашивает иконку.
+    const coreName = isCore ? modelName ?? strings.station.model : strings.station[id];
+
+    /** Дуга-стрелка: оборот `lapMs`, фаза — от возраста работы. */
+    const handArc = (r: number, width: number, lapMs: number, once: boolean, elapsedMs: number): SVGCircleElement => {
+      const arc = svgEl("circle", {
+        class: "map-clock",
+        cx: String(position.x),
+        cy: String(position.y),
+        r: String(r),
+        "data-period": String(lapMs / 1000),
+        "stroke-width": String(width),
+        pathLength: "1",
+        "stroke-dasharray": "1 1",
+        "stroke-dashoffset": "1",
+        transform: `rotate(-90 ${String(position.x)} ${String(position.y)})`,
+      }) as SVGCircleElement;
+      arc.append(
+        svgEl("animate", {
+          attributeName: "stroke-dashoffset",
+          values: "1;0",
+          begin: clockSec(-(once ? Math.min(elapsedMs, lapMs) : elapsedMs % lapMs)),
+          dur: clockSec(lapMs),
+          ...(once ? { fill: "freeze" } : { repeatCount: "indefinite" }),
+        }),
+      );
+      return arc;
+    };
+
+    if (isCore) {
+      // Дыхание ореола ядра (оригинал): при любой работе — 1600 мс и пик .24,
+      // в покое — 4800 мс и пик .12. При reduce — статичный ореол.
+      const period = working ? 1600 : 4800;
+      const coreHalo = svgEl("circle", {
+        class: "map-core-halo",
+        cx: String(position.x),
+        cy: String(position.y),
+        r: String(coreRadius + 6),
+        opacity: reducedMotion ? (working ? ".16" : ".08") : ".08",
+      });
+      if (!reducedMotion) {
+        coreHalo.append(
+          svgEl("animate", {
+            attributeName: "r",
+            values: `${String(coreRadius + 3)};${String(coreRadius + 13)};${String(coreRadius + 3)}`,
+            begin: clockSec(-(nowMs % period)),
+            dur: clockSec(period),
+            repeatCount: "indefinite",
+          }),
+        );
+        coreHalo.append(
+          svgEl("animate", {
+            attributeName: "opacity",
+            values: working ? ".05;.24;.05" : ".05;.12;.05",
+            begin: clockSec(-(nowMs % period)),
+            dur: clockSec(period),
+            repeatCount: "indefinite",
+          }),
+        );
+      }
+      group.append(coreHalo);
+      // Дуги-стрелки ядра — только когда работает сама модель.
+      const modelElapsed =
+        runningCount[id] > 0 && runningStartedAt[id] !== null ? Math.max(0, nowMs - runningStartedAt[id]!) : null;
+      if (modelElapsed !== null && !reducedMotion) {
+        group.append(handArc(coreRadius + 10, 2.2, 60_000, false, modelElapsed));
+        group.append(handArc(coreRadius + 15, 1.2, 600_000, true, modelElapsed));
+      }
+    } else if (runningCount[id] > 0) {
+      // Ореол работающей станции (статичен и при reduce — это состояние).
+      group.append(
+        svgEl("circle", {
+          class: "map-halo",
+          cx: String(position.x),
+          cy: String(position.y),
+          r: String(nodeRadius + 10),
+          opacity: ".16",
+        }),
+      );
+      const started = runningStartedAt[id];
+      if (!reducedMotion && started !== null) {
+        const elapsed = Math.max(0, nowMs - started);
+        // Расходящееся кольцо.
+        const beat = svgEl("circle", {
+          class: "map-beat",
+          cx: String(position.x),
+          cy: String(position.y),
+          r: String(nodeRadius),
+        });
+        beat.append(
+          svgEl("animate", {
+            attributeName: "r",
+            values: `${String(nodeRadius)};${String(nodeRadius + 15)}`,
+            begin: clockSec(-(elapsed % 1400)),
+            dur: "1.4s",
+            repeatCount: "indefinite",
+          }),
+        );
+        beat.append(
+          svgEl("animate", {
+            attributeName: "opacity",
+            values: ".9;0",
+            begin: clockSec(-(elapsed % 1400)),
+            dur: "1.4s",
+            repeatCount: "indefinite",
+          }),
+        );
+        group.append(beat);
+        group.append(handArc(nodeRadius + 4, 2.2, 60_000, false, elapsed));
+        group.append(handArc(nodeRadius + 8, 1.2, 600_000, true, elapsed));
+      }
+    } else {
+      // Недавно закончившая станция: ореол гаснет за 3.2 с (только анимации).
+      const lastMs = lastEventAt[id];
+      if (!reducedMotion && lastMs !== null) {
+        const age = nowMs - lastMs;
+        if (age >= 0 && age < GLOW_MS) {
+          const halo = svgEl("circle", {
+            class: "map-halo",
+            cx: String(position.x),
+            cy: String(position.y),
+            r: String(nodeRadius + 10),
+            opacity: "0",
+          });
+          halo.append(
+            svgEl("animate", {
+              attributeName: "opacity",
+              values: ".3;0",
+              begin: clockSec(-age),
+              dur: clockSec(GLOW_MS),
+              fill: "freeze",
+            }),
+          );
+          group.append(halo);
+        }
+      }
+    }
 
     group.append(
       svgEl("circle", {
@@ -601,32 +962,46 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       }),
     );
 
-    // Стрелки часов: внутренняя — оборот за минуту, внешняя — за десять;
-    // отрицательная задержка равна возрасту самого позднего running-события.
-    if (runningCount[id] > 0 && !reducedMotion) {
-      const startedMs = runningStartedAt[id];
-      if (startedMs !== null) {
-        const ageSec = Math.max(0, (nowMs - startedMs) / 1000);
-        for (const [period, inner, outer] of [[60, 4, 8], [600, 9, 13]] as const) {
-          const clock = svgEl("path", {
-            class: "map-clock",
-            d: `M ${position.x} ${position.y - nodeRadius - inner} L ${position.x} ${position.y - nodeRadius - outer} M ${position.x} ${position.y + nodeRadius + outer} L ${position.x} ${position.y + nodeRadius + inner}`,
-            "data-period": String(period),
-          });
-          clock.setAttribute(
-            "style",
-            `animation-duration: ${String(period)}s; animation-delay: -${ageSec.toFixed(3)}s;`,
-          );
-          group.append(clock);
-        }
-      }
+    const icon = iconFor(id);
+    if (isCore) {
+      // Иконка чипа — эмблема в верхней части ядра; подписи сдвинуты вниз.
+      icon.setAttribute(
+        "transform",
+        layout === "wide"
+          ? `translate(${String(position.x)} ${String(position.y)}) translate(0 -15)`
+          : `translate(${String(position.x)} ${String(position.y)}) translate(0 -11) scale(0.8)`,
+      );
+    } else {
+      icon.setAttribute("transform", `translate(${String(position.x)} ${String(position.y)})`);
+    }
+    group.append(icon);
+
+    // Кольцо «модель думает» (0.3.4): вращающаяся дуга вокруг ядра, радиус
+    // больше дуг-стрелок (core+20), чтобы не пересекаться с ними.
+    if (isCore && working && !reducedMotion) {
+      const orbit = svgEl("circle", {
+        class: "map-working-orbit",
+        cx: String(position.x),
+        cy: String(position.y),
+        r: String(coreRadius + 20),
+        pathLength: "100",
+      });
+      orbit.setAttribute("style", "stroke-dasharray: 28 72;");
+      group.append(orbit);
     }
 
     if (runningCount[id] > 1) {
+      const badge = svgEl("circle", {
+        class: "map-badge",
+        cx: String(round1(position.x + nodeRadius * 0.74)),
+        cy: String(round1(position.y - nodeRadius * 0.74)),
+        r: layout === "wide" ? "8" : "7",
+      });
+      group.append(badge);
       const count = svgEl("text", {
         class: "map-node-count",
-        x: String(position.x + nodeRadius * 0.75),
-        y: String(position.y - nodeRadius * 0.7),
+        x: String(round1(position.x + nodeRadius * 0.74)),
+        y: String(round1(position.y - nodeRadius * 0.74 + 3)),
         "text-anchor": "middle",
       });
       count.textContent = `×${String(runningCount[id])}`;
@@ -634,19 +1009,26 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     }
 
     if (alertCount[id] > 0) {
+      const badge = svgEl("circle", {
+        class: "map-badge map-badge--fault",
+        cx: String(round1(position.x - nodeRadius * 0.74)),
+        cy: String(round1(position.y - nodeRadius * 0.74)),
+        r: layout === "compact" ? "6.5" : "7.5",
+      });
+      group.append(badge);
       const alert = svgEl("text", {
         class: "map-node-alerts",
-        x: String(position.x - nodeRadius * 0.75),
-        y: String(position.y - nodeRadius * 0.7),
+        x: String(round1(position.x - nodeRadius * 0.74)),
+        y: String(round1(position.y - nodeRadius * 0.74 + 3.1)),
         "text-anchor": "middle",
       });
       alert.textContent = String(alertCount[id]);
       group.append(alert);
     }
 
-    // Подписи: в широкой компоновке stationы подписаны под узлом (как в
+    // Подписи: в широкой компоновке станции подписаны под узлом (как в
     // оригинале), сердцевина — внутри своего круга; в компактной и узкой —
-    // двухстрочная подпись центрируется у узла, чтобы длинный статус не обрезался
+    // двухстрочная подпись центрируется у узлу, чтобы длинный статус не обрезался
     // краем viewBox и не задевал чужие узлы.
     let labelX: number;
     let labelAnchor: "start" | "middle" | "end";
@@ -655,8 +1037,10 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     if (isCore) {
       labelX = position.x;
       labelAnchor = "middle";
-      nameY = position.y - 2;
-      statusY = position.y + 16;
+      // compact: подпись и статус ядра разнесены чуть шире, чем в широкой
+      // (12 px против 14 px у имени), чтобы bbox не соприкасался.
+      nameY = layout === "wide" ? position.y + 6 : position.y + 5;
+      statusY = layout === "wide" ? position.y + 20 : position.y + 19;
     } else {
       labelX = position.x;
       labelAnchor = "middle";
@@ -672,13 +1056,32 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       }
     }
 
+    // Имя модели в центре: динамический размер и обрезка по ширине ядра.
+    let displayName = coreName;
+    let coreFontSize: number | null = null;
+    if (isCore) {
+      const base = layout === "wide" ? 14 : 12;
+      const budget = coreRadius * 1.5;
+      const size = Math.max(8, Math.min(base, budget / (0.62 * Math.max(1, displayName.length))));
+      coreFontSize = round1(size);
+      // Небольшой допуск на округление: «opus-4.6» обязано влезть целиком.
+      const maxChars = Math.floor(budget / (0.62 * coreFontSize) + 0.05);
+      if (displayName.length > maxChars && maxChars > 1) {
+        displayName = `${displayName.slice(0, maxChars - 1)}…`;
+      }
+    }
+
     const name = svgEl("text", {
       class: `map-node-name${isCore ? " map-core-name" : ""}`,
       x: String(labelX),
       y: String(nameY),
       "text-anchor": labelAnchor,
     });
-    name.textContent = strings.station[id];
+    if (coreFontSize !== null) {
+      // Инлайн-стиль: CSS-правило .map-core-name сильнее presentation-атрибута.
+      name.setAttribute("style", `font-size: ${String(coreFontSize)}px;`);
+    }
+    name.textContent = displayName;
     group.append(name);
 
     const statusText = svgEl("text", {
@@ -694,18 +1097,52 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
   }
   svg.append(nodes);
 
-  // Эффекты: пульсы по разнице снимков и одно кольцо «ответ готов». Элементы
-  // живут до animationend и удаляются сами; на покоящейся карте их нет.
+  // Измеренное кольцо контекста — после группы узлов, чтобы ореол ядра
+  // (r до core+13) не подкрашивал дугу. Статично, не анимация.
+  if (ringFraction !== null && layout !== "narrow") {
+    const fraction = Math.min(Math.max(ringFraction, 0), 1);
+    // Тонкий трек под измеренной дугой (как в оригинале).
+    svg.append(
+      svgEl("circle", {
+        class: "map-ring-track",
+        cx: String(corePosition.x),
+        cy: String(corePosition.y),
+        r: String(coreRadiusOf(layout) + 6),
+      }),
+    );
+    const arc = svgEl("circle", {
+      class: "map-ring-arc",
+      cx: String(corePosition.x),
+      cy: String(corePosition.y),
+      r: String(coreRadiusOf(layout) + 6),
+      pathLength: "100",
+      transform: `rotate(-90 ${String(corePosition.x)} ${String(corePosition.y)})`,
+    });
+    arc.setAttribute("style", `stroke-dasharray: ${String(round1(fraction * 100))} 100;`);
+    svg.append(arc);
+  }
+
+  // Эффекты (0.3.4): пульсы по разнице снимков, луч вдоль спицы, рябь в точке
+  // прилёта и одно кольцо «ответ готов». SMIL fill=freeze оставляет их
+  // прозрачными — отдельного удаления нет, карта пересобирается на ревизию.
   const effects = svgEl("g", { class: "map-effects" });
   if (motion !== null && !reducedMotion) {
     for (const id of STATION_ORDER) {
-      const startedCount = motion.started[id];
-      for (let index = 0; index < Math.min(startedCount, 3); index += 1) {
-        effects.append(pulse(id, "out", index * 120, false));
+      const geo = pulseGeometry(id);
+      const outCount = Math.min(motion.started[id], 3);
+      for (let index = 0; index < outCount; index += 1) {
+        const lane = (index - (outCount - 1) / 2) * 5;
+        const [a, b] = asidePoints(geo.from, geo.to, lane);
+        effects.append(pulseGroup(id, a, b, "out", false));
+        effects.append(rippleCircle(geo.rim, radius, false));
+        effects.append(beamLine(geo.from, geo.to, false));
       }
       const ended = motion.ended[id];
-      for (let index = 0; index < Math.min(ended.total, 3); index += 1) {
-        effects.append(pulse(id, "back", index * 120, ended.errors > 0));
+      const backCount = Math.min(ended.total, 3);
+      for (let index = 0; index < backCount; index += 1) {
+        const lane = (index - (backCount - 1) / 2) * 5;
+        const [b, a] = asidePoints(geo.from, geo.to, lane);
+        effects.append(pulseGroup(id, b, a, "back", ended.errors > 0));
       }
     }
   }
@@ -716,13 +1153,35 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       cy: String(corePosition.y),
       r: String(
         layout === "wide"
-          ? WIDE_CORE_RADIUS - 2
+          ? WIDE_CORE_RADIUS
           : layout === "compact"
-            ? COMPACT_CORE_RADIUS - 2
+            ? COMPACT_CORE_RADIUS
             : NARROW_NODE_RADIUS + 4,
       ),
+      opacity: "0",
     });
-    ring.addEventListener("animationend", () => ring.remove());
+    ring.append(
+      svgEl("animate", {
+        attributeName: "r",
+        values: `${String(
+          layout === "wide" ? WIDE_CORE_RADIUS : layout === "compact" ? COMPACT_CORE_RADIUS : NARROW_NODE_RADIUS + 4,
+        )};${String(
+          (layout === "wide" ? WIDE_CORE_RADIUS : layout === "compact" ? COMPACT_CORE_RADIUS : NARROW_NODE_RADIUS + 4) + 38,
+        )}`,
+        begin: "0s",
+        dur: clockSec(DONE_MS),
+        fill: "freeze",
+      }),
+    );
+    ring.append(
+      svgEl("animate", {
+        attributeName: "opacity",
+        values: ".6;0",
+        begin: "0s",
+        dur: clockSec(DONE_MS),
+        fill: "freeze",
+      }),
+    );
     effects.append(ring);
   }
   svg.append(effects);

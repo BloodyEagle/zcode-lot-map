@@ -20,7 +20,8 @@
       "coverage",
       "stations",
       "events",
-      "ring (nullable)"
+      "ring (nullable)",
+      "modelName (optional)"
     ],
     "eventFields": [
       "key",
@@ -30,6 +31,7 @@
       "status",
       "startedAt",
       "endedAt",
+      "detail (optional)",
       "aggregates (optional)"
     ],
     "forbiddenContent": [

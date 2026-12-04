@@ -106,6 +106,12 @@ const EventSchema = z
     status: z.enum(["running", "done", "error", "denied", "partial", "unknown"]),
     startedAt: timeOrNull,
     endedAt: timeOrNull,
+    /**
+     * Безопасная подпись действия (0.3.4): только description, последние две
+     * части пути, host URL или имя skill. Сырые аргументы, команды, запросы,
+     * промпты, содержимое и output сюда не попадают.
+     */
+    detail: z.string().min(1).max(120).nullable().optional(),
     /** Только проверенные агрегаты; durationMs — обе границы из одного источника. */
     aggregates: z
       .strictObject({
@@ -173,6 +179,11 @@ export const BoardSnapshotV1Schema = z
     stations: z.array(StationSchema).length(STATION_ORDER.length),
     events: z.array(EventSchema).max(MAX_EVENTS_PER_SNAPSHOT),
     ring: z.union([RingSchema, z.null()]),
+    /**
+     * Имя работающей модели (0.3.4): короткая подпись для центра карты.
+     * Не текст промпта и не аргумент; источник — model_usage.model_id.
+     */
+    modelName: z.string().min(1).max(80).nullable().optional(),
   })
   .refine(
     (v) =>
