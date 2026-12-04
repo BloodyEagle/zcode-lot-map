@@ -7,11 +7,19 @@ import {
   type EventStatus,
   type StationId,
 } from "../../contracts/board-snapshot";
+import { homedir } from "node:os";
 import type { CallBinding } from "../binding/bind-from-call-meta";
 import { epochForSessionId } from "../binding/bind-from-call-meta";
-import { resolveContextWindow, resolveDbPath } from "../db/db-path";
+import { defaultDbCandidate, resolveDbPath } from "../db/db-path";
+import { resolveContextWindowForModel } from "../db/model-registry";
 import { checkSchemaProjection, openReadonlyDb, toDbAccessError } from "../db/readonly-db";
-import { DEFAULT_LIMITS, readSessionData, type ReadLimits, type SessionWindowData } from "../db/read-session";
+import {
+  DEFAULT_LIMITS,
+  readSessionData,
+  sessionExists,
+  type ReadLimits,
+  type SessionWindowData,
+} from "../db/read-session";
 import {
   classifyTool,
   normalizeEpochMs,
@@ -65,6 +73,86 @@ export const OWN_TOOL_NAMES: readonly string[] = ["mcp__plugin_lot-map_board__ge
 
 const UNKNOWN_STATIONS = STATION_ORDER.map((id) => ({ id, status: "unknown" as const, lastActivityAt: null }));
 
+// --- безопасная подпись действия (0.3.4) -------------------------------------
+// Политика оригинала (MIT, hooks/classify.ts): показываем только то, что модель
+// назвала сама (description), последние две части пути, host URL и имя skill.
+// Команды, шаблоны, запросы, промпты, содержимое и output не читаются и не
+// показываются никогда.
+
+/** Текст как подпись: без управляющих/невидимых символов и переносов, одна строка, до 120 символов. */
+function cleanDetail(text: string, max = 120): string {
+  const flat = text
+    .replace(/(?:(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}])+/gu, " ")
+    .replace(/ {2,}/g, " ")
+    .trim();
+  if (flat.length <= max) return flat;
+  const chars = [...flat];
+  return `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
+}
+
+/** Последние две части пути через `/`, без корня и имени пользователя. */
+function lastTwoPath(path: string): string | null {
+  const parts = path.replace(/\\/g, "/").split("/").filter((part) => part.length > 0);
+  if (parts.length === 0) return null;
+  return parts.slice(-2).join("/");
+}
+
+/** Только host URL: без логина, пароля, пути и запроса; невалидный — null. */
+function hostOfUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname;
+  if (host.length === 0) return null;
+  return host;
+}
+
+/**
+ * Подпись вызова по имени инструмента и безопасным скалярам. Возвращает null,
+ * если безопасных полей нет — тогда в ленте остаётся тип инструмента.
+ */
+function detailFor(
+  toolName: string | null,
+  scalars: Readonly<{
+    description: string | null;
+    filePath: string | null;
+    url: string | null;
+    skill: string | null;
+  }>,
+): string | null {
+  const name = toolName ?? "";
+  if (name === "Bash" || name === "Shell") {
+    return scalars.description === null ? null : cleanDetail(scalars.description);
+  }
+  if (name === "Read" || name === "Write" || name === "Edit" || name === "ApplyPatch") {
+    return scalars.filePath === null ? null : lastTwoPath(scalars.filePath);
+  }
+  if (name === "WebFetch") {
+    return scalars.url === null ? null : hostOfUrl(scalars.url);
+  }
+  if (name === "Agent") {
+    return scalars.description === null ? null : cleanDetail(scalars.description);
+  }
+  if (name === "Skill") {
+    return scalars.skill === null ? null : cleanDetail(scalars.skill);
+  }
+  return null;
+}
+
+/** Имя работающей модели: короткая подпись после последнего `/`, без даты и лишнего хвоста. */
+function normalizeModelName(modelId: string | null | undefined): string | null {
+  if (typeof modelId !== "string") return null;
+  const slash = modelId.lastIndexOf("/");
+  let name = (slash >= 0 ? modelId.slice(slash + 1) : modelId).trim();
+  name = name.replace(/-\d{8}$/, "").replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  name = name.trim();
+  if (name.length === 0) return null;
+  return name.length > 80 ? name.slice(0, 80) : name;
+}
+
 const CONTRACT_LIMITS: Readonly<{ eventsLimit: number }> = { eventsLimit: DEFAULT_LIMITS.messageWindow };
 
 /** Окно признака «запрос модели в полёте»: последняя незавершённая строка не старше 30 минут. */
@@ -72,6 +160,16 @@ const MODEL_FLIGHT_WINDOW_MS = 30 * 60 * 1000;
 
 /** Свежесть последнего assistant-сообщения (и его частей) для признака «модель пишет»: 6 секунд. */
 const ASSISTANT_ACTIVE_MS = 6_000;
+
+/**
+ * Окно эвристики «модель между шагами» (0.3.4, локальный кандидат): после
+ * сообщения пользователя или подтверждённого завершения инструмента шаг модели
+ * считается идущим не дольше 5 минут. Только уже прочитанные данные окна.
+ */
+const MODEL_GAP_WINDOW_MS = 5 * 60 * 1000;
+
+/** Окно «идущего» субагента: незавершённый ребёнок не старше 30 минут. */
+const CHILD_ACTIVE_WINDOW_MS = 30 * 60 * 1000;
 
 // --- канонические непривязанные снимки ---
 
@@ -140,6 +238,108 @@ function eventSortValue(event: BoardEventV1): string {
   return event.startedAt ?? event.endedAt ?? "";
 }
 
+/** Нормализованная сводка вызова для эвристики «модель между шагами». */
+type GapCall = {
+  readonly status: EventStatus;
+  readonly toolName: string | null;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+};
+
+/** Вызов станции «Вы» (вопрос пользователю) не считается шагом модели. */
+const isAskUserQuestion = (toolName: string | null): boolean =>
+  (toolName ?? "").toLowerCase() === "askuserquestion";
+
+/** ISO-время контракта → epoch-ms; отсутствующее или невалидное — null. */
+function epochOfTime(time: string | null): number | null {
+  if (time === null) return null;
+  const ms = Date.parse(time);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Эвристика «модель между шагами» (0.3.4). Возвращает событие-заполнитель
+ * `modelTurn running` или null. Правила:
+ *  R1 — последнее несинтетическое сообщение пользователя новее последнего
+ *       assistant-сообщения (или assistant-сообщений ещё нет); триггер — его время.
+ *  R2 — после начала последнего assistant-сообщения инструмент или дочерняя
+ *       сессия завершились подтверждённым `done` с `endedAt`; триггер — время
+ *       завершения (вызов «Вы» не триггер).
+ * Берётся самый свежий подходящий триггер текущего хода; будущее, отсутствующее
+ * время и истёкшее окно пропускаются. Заполнитель подавляется, пока идёт
+ * инструмент текущего хода, не завершена его дочерняя сессия или ожидает ответа
+ * более поздний AskUserQuestion. Новый шаг модели сдвигает начало последнего
+ * assistant-сообщения и снимает заполнитель прежнего хода.
+ */
+function modelGapEvent(
+  data: SessionWindowData,
+  calls: readonly GapCall[],
+  nowMs: number,
+): BoardEventV1 | null {
+  let lastUserStart: number | null = null;
+  let lastAssistantStart: number | null = null;
+  for (const message of data.messages) {
+    const time = epochOfTime(normalizeEpochMs(message.timeCreated));
+    if (time === null) continue;
+    if (message.role === "assistant") {
+      if (lastAssistantStart === null || time > lastAssistantStart) lastAssistantStart = time;
+    } else if (message.role === "user" && message.synthetic !== 1) {
+      if (lastUserStart === null || time > lastUserStart) lastUserStart = time;
+    }
+  }
+
+  let trigger: number | null = null;
+  if (lastUserStart !== null && (lastAssistantStart === null || lastUserStart > lastAssistantStart)) {
+    trigger = lastUserStart;
+  }
+  if (lastAssistantStart !== null) {
+    for (const call of calls) {
+      if (call.status !== "done" || call.endedAt === null || isAskUserQuestion(call.toolName)) continue;
+      const ended = epochOfTime(call.endedAt);
+      if (ended === null || ended <= lastAssistantStart) continue;
+      if (trigger === null || ended > trigger) trigger = ended;
+    }
+    for (const child of data.children) {
+      if (child.taskType !== "subagent_child" || child.lastOutcome !== "completed") continue;
+      const ended = epochOfTime(normalizeEpochMs(child.timeUpdated));
+      if (ended === null || ended <= lastAssistantStart) continue;
+      if (trigger === null || ended > trigger) trigger = ended;
+    }
+  }
+  if (trigger === null || trigger > nowMs || nowMs - trigger > MODEL_GAP_WINDOW_MS) return null;
+
+  const turnStart = lastUserStart;
+  const runningTool = calls.some((call) => {
+    if (call.status !== "running") return false;
+    if (call.toolName !== null && OWN_TOOL_NAMES.includes(call.toolName)) return false;
+    const started = epochOfTime(call.startedAt);
+    return started !== null && (turnStart === null || started >= turnStart);
+  });
+  if (runningTool) return null;
+  const unfinishedChild = data.children.some((child) => {
+    if (child.taskType !== "subagent_child" || child.lastOutcome === "completed") return false;
+    const created = epochOfTime(normalizeEpochMs(child.timeCreated));
+    return created !== null && (turnStart === null || created >= turnStart);
+  });
+  if (unfinishedChild) return null;
+  const askWaiting = calls.some((call) => {
+    if (!isAskUserQuestion(call.toolName)) return false;
+    const asked = epochOfTime(call.endedAt) ?? epochOfTime(call.startedAt);
+    return asked !== null && (turnStart === null || asked > turnStart);
+  });
+  if (askWaiting) return null;
+
+  return {
+    key: opaqueKey("g", String(trigger)),
+    kind: "modelTurn",
+    station: "model",
+    labelKey: "station.model",
+    status: "running",
+    startedAt: new Date(trigger).toISOString(),
+    endedAt: null,
+  };
+}
+
 function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: number): Assembled {
   const events: BoardEventV1[] = [];
 
@@ -197,6 +397,10 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
     startedAt: string | null;
     endedAt: string | null;
     durationMs: number | null;
+    description: string | null;
+    filePath: string | null;
+    url: string | null;
+    skill: string | null;
   };
   const calls = new Map<string, CallCandidate>();
 
@@ -210,6 +414,10 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
         startedAt: null,
         endedAt: null,
         durationMs: null,
+        description: null,
+        filePath: null,
+        url: null,
+        skill: null,
       };
       calls.set(key, entry);
     }
@@ -225,6 +433,12 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
     // частях одного вызова берётся самая свежая по времени обновления.
     entry.partStatus = entry.partStatus === null ? status : strongerStatus(entry.partStatus, status);
     entry.toolName = entry.toolName ?? part.toolName;
+    // Безопасные подписи: только эти четыре поля, по одному на часть; первое
+    // непустое значение выигрывает (части одного вызова — один вызов).
+    entry.description = entry.description ?? part.inputDescription;
+    entry.filePath = entry.filePath ?? part.inputFilePath;
+    entry.url = entry.url ?? part.inputUrl;
+    entry.skill = entry.skill ?? part.inputSkill;
     const start = normalizeTime(part.stateStart);
     const end = normalizeTime(part.stateEnd);
     if (entry.startedAt === null && start !== null) entry.startedAt = start;
@@ -267,6 +481,7 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
     }
   }
 
+  const gapCalls: GapCall[] = [];
   for (const [key, entry] of calls) {
     // Слияние: terminal сильнее running; нет согласованной информации — unknown.
     const status =
@@ -276,7 +491,14 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
     if (entry.startedAt === null && entry.endedAt === null && status === "unknown") {
       continue; // вызов без единого подтверждённого времени не рисуем
     }
+    gapCalls.push({
+      status,
+      toolName: entry.toolName,
+      startedAt: entry.startedAt,
+      endedAt: status === "running" ? null : entry.endedAt,
+    });
     const classified = classifyTool(entry.toolName);
+    const detail = detailFor(entry.toolName, entry);
     const event: BoardEventV1 = {
       key,
       kind: "toolCall",
@@ -285,6 +507,7 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
       status,
       startedAt: entry.startedAt,
       endedAt: status === "running" ? null : entry.endedAt,
+      ...(detail === null ? {} : { detail }),
     };
     if (entry.durationMs !== null && entry.durationMs >= 0) {
       event.aggregates = { durationMs: entry.durationMs };
@@ -292,23 +515,33 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
     events.push(event);
   }
 
-  // Дети — только по проверенной связи (metadata.childSessionId + parent_id +
-  // task_type ребёнка); предел числа, глубина 1.
-  const childById = new Map(data.children.map((child) => [child.id, child]));
-  for (const part of data.parts) {
-    if (part.childSessionId === null) continue;
-    const child = childById.get(part.childSessionId);
-    if (child === undefined || child.taskType !== "subagent_child") continue;
+  // Дети — по parent_id (0.3.4): объединённый список data.children (глубина 1,
+  // дедуплицирован по id в read-session.ts). Завершённый — done; незавершённый
+  // в пределах окна — running; иначе (включая время из будущего) — unknown.
+  for (const child of data.children) {
+    if (child.taskType !== "subagent_child") continue;
     const done = child.lastOutcome === "completed";
+    const touched = Math.max(child.timeCreated ?? 0, child.timeUpdated ?? 0);
+    const fresh = touched <= nowMs && nowMs - touched <= CHILD_ACTIVE_WINDOW_MS;
+    const status: EventStatus = done ? "done" : fresh ? "running" : "unknown";
     events.push({
       key: opaqueKey("cs", child.id),
       kind: "childSession",
       station: "agents",
       labelKey: "tool.agent",
-      status: done ? "done" : "unknown",
+      status,
       startedAt: normalizeEpochMs(child.timeCreated),
       endedAt: done ? normalizeEpochMs(child.timeUpdated) : null,
     });
+  }
+
+  // Заполнитель «модель думает» между шагами (0.3.4): только когда нет
+  // подтверждённого running (открытая строка или свежий assistant). Ядро,
+  // орбита и строка «Сейчас» уже строятся на status running — новых строк
+  // интерфейса, полей DTO и labelKey не вводится.
+  if (!modelRunning) {
+    const gap = modelGapEvent(data, gapCalls, nowMs);
+    if (gap !== null) events.push(gap);
   }
 
   const sorted = [...events].sort((a, b) => {
@@ -409,6 +642,22 @@ export interface SnapshotProviderOptions {
    * «нет данных». Явный параметр (как now) нужен проверочным каналам.
    */
   readonly contextWindow?: number;
+  /**
+   * Путь к реестру моделей ZCode (0.3.4) — проверочный канал для G4; по
+   * умолчанию путь берётся из окружения серверного процесса.
+   */
+  readonly modelRegistryPath?: string;
+  /**
+   * Окно контекста модели (0.3.4) — проверочный канал для G4; по умолчанию
+   * реестр ZCode с запасным ручным числом из настройки.
+   */
+  readonly contextWindowForModel?: (modelId: string | null) => number | null;
+  /**
+   * Дом профиля для авто-кандидата <home>\.zcode\cli\db\db.sqlite (0.3.4). По
+   * умолчанию — os.homedir(); явный параметр (как now и dbPath) нужен
+   * проверочным каналам и герметичным запускам без подмены окружения.
+   */
+  readonly homedir?: string;
 }
 
 /** Часы по умолчанию: явный параметр, иначе фиксированная «сейчас» из окружения. */
@@ -433,7 +682,6 @@ interface OpenDb {
 export function createSnapshotProvider(options: SnapshotProviderOptions = {}): SnapshotProvider {
   const limits: SnapshotLimits = { ...DEFAULT_LIMITS, ...options.limits };
   const clock = options.now ?? defaultClock();
-  const contextWindow = options.contextWindow ?? resolveContextWindow()?.tokens ?? null;
   let opened: OpenDb | null = null;
   let openedPath: string | null = null;
 
@@ -452,19 +700,32 @@ export function createSnapshotProvider(options: SnapshotProviderOptions = {}): S
     }
     const epoch = epochForSessionId(binding.sessionId);
 
-    // Гейт профиля (план §6): путь БД должен прийти из подтверждённого
-    // источника — окружения сервера (обычно канал настройки плагина). Без него
-    // принадлежность любого файла активному профилю не доказуема: ноль событий
-    // и «профиль не подтверждён» до открытия SQLite; другой файл не ищется.
-    const dbPath = options.dbPath ?? resolveDbPath()?.path ?? null;
-    if (dbPath === null) {
+    // Гейт профиля (0.3.4): путь — явный (приоритет настройки), "off" (явный
+    // отказ) или авто-кандидат с доказательством принадлежности. В авто-режиме
+    // не найдена сессия, нет файла, файл не база или схема чужая — «профиль не
+    // подтверждён» с нулём событий: это подтверждённый путь, не деградация.
+    // Соседние файлы не перебираются; данные других сессий не читаются.
+    const resolved =
+      options.dbPath !== undefined
+        ? { kind: "path" as const, path: options.dbPath, source: "env" as const }
+        : resolveDbPath();
+    if (resolved.kind === "off") {
       return unboundSnapshot({ status: "failed", failReason: "profile-unavailable" });
     }
+    const auto = resolved.kind === "auto";
+    const dbPath =
+      resolved.kind === "auto" ? defaultDbCandidate(options.homedir ?? homedir()) : resolved.path;
 
     let openedDb: OpenDb;
     try {
       openedDb = getDb(dbPath);
+      if (auto && !sessionExists(openedDb.db, binding.sessionId)) {
+        return unboundSnapshot({ status: "failed", failReason: "profile-unavailable" });
+      }
     } catch (error) {
+      if (auto) {
+        return unboundSnapshot({ status: "failed", failReason: "profile-unavailable" });
+      }
       const access = toDbAccessError(error);
       return degradedSnapshot(epoch, access.code);
     }
@@ -503,6 +764,21 @@ export function createSnapshotProvider(options: SnapshotProviderOptions = {}): S
     }
 
     const assembled = assembleEvents(data, limits, clock());
+    // Знаменатель кольца — по модели последнего завершённого main_turn (та же
+    // строка, что дала числитель): при смене модели процент не смешивается.
+    // Явный options.contextWindow (проверки) выше реестра; ручное число —
+    // запасной вариант, когда реестр не дал правило.
+    const ringModelId = data.ringCandidate?.modelId ?? null;
+    const registryEnv =
+      options.modelRegistryPath === undefined
+        ? process.env
+        : { ...process.env, ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: options.modelRegistryPath };
+    const windowTokens =
+      options.contextWindow ??
+      options.contextWindowForModel?.(ringModelId) ??
+      resolveContextWindowForModel(ringModelId, registryEnv) ??
+      null;
+    const modelName = normalizeModelName(data.openModelUsage?.modelId ?? data.ringCandidate?.modelId) ?? null;
     const candidate: Omit<BoardSnapshotV1, "revision"> = {
       schemaVersion: 1,
       epoch,
@@ -517,7 +793,8 @@ export function createSnapshotProvider(options: SnapshotProviderOptions = {}): S
       },
       stations: buildStations(assembled.events),
       events: [...assembled.events],
-      ring: ringFrom(data.ringCandidate, contextWindow),
+      ring: ringFrom(data.ringCandidate, windowTokens),
+      ...(modelName === null ? {} : { modelName }),
     };
     const withRevision = trimToBudget(candidate, assembled.sourceEventCount, snapshotByteBudget());
     const snapshot: BoardSnapshotV1 = {

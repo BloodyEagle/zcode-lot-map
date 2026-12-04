@@ -44,6 +44,9 @@ function host() {
   let rpcRequests = 0;
   let rpcReplies = 0;
   let rpcErrors = 0;
+  // ID запросов в порядке прихода: сценариям нужно ответить на конкретный
+  // (например, на первый из двух) — counter rpcRequests их не различает.
+  const rpcRequestIds = [];
   let denyNextOnce = false;
   const RPC_DENY_CANARY = "CANARY-RPC-DENY-9d41";
   const POLL_INTERVAL_MS = 2000;
@@ -62,12 +65,23 @@ function host() {
     you: "active", model: "active", shell: "active", files: "idle", browser: "attention",
     network: "active", memory: "idle", skills: "active", agents: "attention", other: "unknown",
   };
-  const ev = (key, station, labelKey, kind, status, second) => ({
-    key, kind, station, labelKey, status,
-    startedAt: `2026-11-29T12:${String(second).padStart(2, "0")}:00Z`,
-    endedAt: `2026-11-29T12:${String(second).padStart(2, "0")}:00Z`,
-    aggregates: { durationMs: 1000 },
-  });
+  // Минуты — в пределах 0–59: фикстура на 60+ событий не должна давать
+  // невалидное время вида 12:60:00Z (гигиена QA 0.3.4).
+  const ev = (key, station, labelKey, kind, status, minute) => {
+    const mm = String(minute % 60).padStart(2, "0");
+    return {
+      key, kind, station, labelKey, status,
+      startedAt: `2026-11-29T12:${mm}:00Z`,
+      endedAt: `2026-11-29T12:${mm}:00Z`,
+      aggregates: { durationMs: 1000 },
+    };
+  };
+  // Свежее время для сценариев, зависящих от возраста (трасса, ореолы):
+  // фиксированные 2026-11-29 уже старше 40 секунд и трасса гаснет.
+  const evNow = (key, station, labelKey, kind, status, offsetSec) => {
+    const iso = new Date(Date.now() + offsetSec * 1000).toISOString();
+    return { key, kind, station, labelKey, status, startedAt: iso, endedAt: iso, aggregates: { durationMs: 1000 } };
+  };
   const stationRows = (statusById) =>
     STATIONS.map((id) => ({ id, status: statusById[id] ?? "idle", lastActivityAt: null }));
 
@@ -84,13 +98,14 @@ function host() {
     ev("k-other", "other", "station.other", "toolCall", "done", 10),
   ];
 
-  const snap = ({ epoch, revision, availability = "ok", events, statusById = NORMAL_STATION_STATUS, degrade = undefined, ring = { status: "unknown" } }) => ({
+  const snap = ({ epoch, revision, availability = "ok", events, statusById = NORMAL_STATION_STATUS, degrade = undefined, ring = { status: "unknown" }, modelName = undefined }) => ({
     schemaVersion: 1, epoch, revision, mode: "current", availability,
     bind: { status: "ok" },
     ...(degrade === undefined ? {} : { degrade: { code: degrade } }),
     coverage: { eventsLimit: 500, truncatedEvents: false, windowFrom: null, windowTo: null },
     stations: stationRows(statusById),
     ring,
+    ...(modelName === undefined ? {} : { modelName }),
     events,
   });
 
@@ -124,9 +139,43 @@ function host() {
       rpcRequests,
       rpcReplies,
       rpcErrors,
+      rpcRequestIds: rpcRequestIds.slice(),
       nowLine: node.querySelector(".now-line")?.textContent ?? null,
       workingCore: node.querySelector(".map-station[data-station='model'].is-working") !== null,
       coreName: node.querySelector(".map-core-name") !== null,
+      coreNameText: node.querySelector(".map-core-name")?.textContent ?? null,
+      smil: smilElements(node),
+      icons: node.querySelectorAll(".map-node-icon").length,
+      iconShapes: [...node.querySelectorAll(".map-node-icon")].every((el) => el.querySelector("path,rect,circle") !== null),
+      badgeCircles: node.querySelectorAll(".map-badge").length,
+      alertBadges: node.querySelectorAll(".map-badge--fault").length,
+      halos: node.querySelectorAll(".map-halo").length,
+      beats: node.querySelectorAll(".map-beat").length,
+      coreHalos: node.querySelectorAll(".map-core-halo").length,
+      handArcs: [...node.querySelectorAll(".map-clock")].filter(
+        (el) => el.getAttribute("stroke-dasharray") === "1 1" && el.querySelector("animate") !== null,
+      ).length,
+      curveLegs: [...node.querySelectorAll(".map-route-link")].filter((el) => (el.getAttribute("d") ?? "").includes("Q")).length,
+      routeLegs: [...node.querySelectorAll(".map-route-link")].map((el) => ({
+        d: el.getAttribute("d"),
+        width: el.getAttribute("stroke-width"),
+        dashoffset: el.getAttribute("stroke-dashoffset"),
+        opacity: el.getAttribute("opacity"),
+      })),
+      routeDots: [...node.querySelectorAll(".map-route-dot")].map((el) => el.getAttribute("r")),
+      iconAboveRing: [...node.querySelectorAll(".map-station")].every((group) => {
+        const kids = [...group.children];
+        const ring = kids.findIndex((el) => el.classList.contains("map-node-ring"));
+        const icon = kids.findIndex((el) => el.classList.contains("map-node-icon"));
+        return ring === -1 || icon === -1 ? false : icon > ring;
+      }),
+      eventsScrollTop: node.querySelector(".events-rows")?.scrollTop ?? null,
+      mapTop: svg === null ? null : svg.getBoundingClientRect().top,
+      nowLineHeight: node.querySelector(".now-slot")?.getBoundingClientRect().height ?? null,
+      documentScrollable: node.documentElement.scrollHeight > node.defaultView.innerHeight,
+      rowTimes: [...node.querySelectorAll(".events .row .row-time")].map((el) => el.textContent.trim()),
+      rowStations: [...node.querySelectorAll(".events .row .row-station")].map((el) => el.textContent.trim()),
+      rowDetails: [...node.querySelectorAll(".events .row .row-detail")].map((el) => el.textContent.trim()),
       ringArc: node.querySelectorAll(".map-ring-arc").length,
       ringArcDasharray: node.querySelector(".map-ring-arc")?.style.getPropertyValue("stroke-dasharray") ?? null,
       ringLine: [...node.querySelectorAll(".meta-line")].map((el) => el.textContent).find((text) => text.includes("Кольцо") || text.includes("Ring")) ?? null,
@@ -142,6 +191,12 @@ function host() {
       edgeWidths,
       animated: animatedElements(node),
       feedRows: node.querySelectorAll(".events .row").length,
+      feedKeys: [...node.querySelectorAll(".events .row[data-event-key]")].map((row) => row.dataset.eventKey),
+      workingOrbit: node.querySelectorAll(".map-working-orbit").length,
+      orbitTransform: (() => {
+        const orbit = node.querySelector(".map-working-orbit");
+        return orbit === null ? null : getComputedStyle(orbit).transform;
+      })(),
       list: node.querySelector(".stations") !== null,
       fontPx: names.length === 0 ? null : parseFloat(getComputedStyle(names[0]).fontSize),
       scrollWidth: node.documentElement.scrollWidth,
@@ -153,6 +208,105 @@ function host() {
       labelLabelOverlaps: labelLabelOverlaps(node),
       labelsInsideViewbox: labelsInsideViewbox(node),
       svgBottom: svg === null ? null : svg.getBoundingClientRect().bottom,
+      // Размер карты (0.3.4, правки приёмки): рисунок карты не должен зависеть
+      // от числа событий в ленте — сжиматься может только список.
+      mapWidth: svg === null ? null : svg.getBoundingClientRect().width,
+      mapHeight: svg === null ? null : svg.getBoundingClientRect().height,
+      mapSvgHeightCss: svg === null ? null : getComputedStyle(svg).height,
+      boardTopFlexShrink: node.querySelector(".board-top") === null
+        ? null
+        : getComputedStyle(node.querySelector(".board-top")).flexShrink,
+      boardTopHeight: node.querySelector(".board-top") === null
+        ? null
+        : node.querySelector(".board-top").getBoundingClientRect().height,
+      boardFlexShrink: node.querySelector(".board") === null
+        ? null
+        : getComputedStyle(node.querySelector(".board")).flexShrink,
+      eventsHeight: node.querySelector(".events") === null
+        ? null
+        : node.querySelector(".events").getBoundingClientRect().height,
+      // Список событий виден всегда (0.3.4, п. 3.1): заголовок и не меньше трёх
+      // строк целиком в окне панели; карта не перекрывает список и сама в окне.
+      eventsRowsHeight: node.querySelector(".events-rows")?.clientHeight ?? null,
+      eventsScrollable: (() => {
+        const rows = node.querySelector(".events-rows");
+        return rows === null ? null : rows.scrollHeight > rows.clientHeight;
+      })(),
+      rowHeight: (() => {
+        const row = node.querySelector(".events .row[data-event-key]");
+        return row === null ? null : row.getBoundingClientRect().height;
+      })(),
+      visibleRows: (() => {
+        const rowsBox = node.querySelector(".events-rows");
+        if (rowsBox === null) return 0;
+        const box = rowsBox.getBoundingClientRect();
+        return [...node.querySelectorAll(".events .row[data-event-key]")].filter((row) => {
+          const rect = row.getBoundingClientRect();
+          return rect.height > 0
+            && rect.top >= box.top - 0.5 && rect.bottom <= box.bottom + 0.5
+            && rect.top >= -0.5 && rect.bottom <= node.defaultView.innerHeight + 0.5;
+        }).length;
+      })(),
+      headingVisible: (() => {
+        const heading = node.querySelector(".events .heading");
+        if (heading === null) return false;
+        const rect = heading.getBoundingClientRect();
+        return rect.height > 0 && rect.top >= -0.5 && rect.bottom <= node.defaultView.innerHeight + 0.5
+          && rect.left >= -0.5 && rect.right <= node.defaultView.innerWidth + 0.5;
+      })(),
+      mapInsideViewport: svg === null ? null : (() => {
+        const rect = svg.getBoundingClientRect();
+        return rect.top >= -0.5 && rect.left >= -0.5
+          && rect.bottom <= node.defaultView.innerHeight + 0.5 && rect.right <= node.defaultView.innerWidth + 0.5;
+      })(),
+      mapOverlapsEvents: svg === null || node.querySelector(".events") === null
+        ? null
+        : svg.getBoundingClientRect().bottom > node.querySelector(".events").getBoundingClientRect().top + 1,
+      stationRound: (() => {
+        const ring = node.querySelector(".map-station .map-node-ring");
+        if (ring === null) return null;
+        const rect = ring.getBoundingClientRect();
+        return Math.abs(rect.width - rect.height) <= 1;
+      })(),
+      // Спица «Вы — Модель» (0.3.4, п. 3.2): длина и концы статической спицы;
+      // центры и радиусы берутся у колец узлов, концы пути — из атрибута d.
+      edgeCount: node.querySelectorAll(".map-edge").length,
+      edgeLengths: [...node.querySelectorAll(".map-edge")].map((edge) => ({
+        edge: edge.dataset.edge,
+        length: edge.getTotalLength(),
+      })),
+      youModel: (() => {
+        const edge = node.querySelector('.map-edge[data-edge="you-model"]');
+        const you = node.querySelector('.map-station[data-station="you"] .map-node-ring');
+        const core = node.querySelector('.map-station[data-station="model"] .map-node-ring');
+        if (edge === null || you === null || core === null) return null;
+        const numbers = (edge.getAttribute("d") ?? "").match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+        if (numbers.length < 4) return null;
+        return {
+          length: edge.getTotalLength(),
+          ends: [{ x: numbers[0], y: numbers[1] }, { x: numbers[2], y: numbers[3] }],
+          you: { x: Number(you.getAttribute("cx")), y: Number(you.getAttribute("cy")), r: Number(you.getAttribute("r")) },
+          core: { x: Number(core.getAttribute("cx")), y: Number(core.getAttribute("cy")), r: Number(core.getAttribute("r")) },
+        };
+      })(),
+      // Статус прижат вправо во всех строках (0.3.4, п. 3.3): правые края и высоты.
+      statusRights: [...node.querySelectorAll(".events .row[data-event-key] .row-status")]
+        .map((status) => status.getBoundingClientRect().right),
+      rowBoxHeights: [...node.querySelectorAll(".events .row[data-event-key]")]
+        .map((row) => row.getBoundingClientRect().height),
+      // Строки ленты для сценария «модель думает»: станция и классы статуса.
+      feedRowStations: [...node.querySelectorAll(".events .row[data-event-key]")].map(
+        (row) => row.querySelector(".row-station")?.textContent.trim() ?? "",
+      ),
+      feedRowStatusClasses: [...node.querySelectorAll(".events .row[data-event-key]")].map(
+        (row) => row.querySelector(".row-status")?.className ?? "",
+      ),
+      // Узлы станций: классы и подпись состояния (сценарий «Агенты», 0.3.4).
+      stationNodes: [...node.querySelectorAll(".map-station")].map((group) => ({
+        station: group.dataset.station,
+        classes: group.getAttribute("class") ?? "",
+        statusText: group.querySelector(".map-node-status")?.textContent.trim() ?? "",
+      })),
     };
   }
 
@@ -182,6 +336,12 @@ function host() {
       if (style.animationName !== "none" && style.animationName !== "") count += 1;
     });
     return count;
+  }
+
+  // SMIL не гасится CSS-выключателями, поэтому считаем его отдельно: при
+  // reduce/always-reduce JS обязан создавать ноль таких элементов.
+  function smilElements(node) {
+    return node.querySelectorAll("animate, animateMotion, animateTransform").length;
   }
 
   // Геометрия: ни одна подпись узла не должна пересекаться с линией карты.
@@ -313,13 +473,16 @@ function host() {
 
   frame.addEventListener("load", () => {
     const node = frame.contentDocument;
-    if (node?.URL !== location.origin + "/panel.html" || panelDocument) return;
+    if (!node.URL.startsWith(`${location.origin}/panel.html`) || panelDocument) return;
     panelDocument = node;
     const motionParam = params.get("motion");
-    if (motionParam !== null) {
+    const forceSystemFull = params.get("systemfull") === "1";
+    if (motionParam !== null || forceSystemFull) {
       // Принудительное значение prefers-reduced-motion до первого рендера.
       // full — хост может отдавать reduce, тогда тем же поздним !important
       // возвращаем работу анимациям (только QA-стенд, не продукт).
+      // systemfull=1 — принудительно полные анимации БЕЗ стендовой вставки:
+      // продукт решает сам (для сценария атрибута reduce).
       const forcedReduce = motionParam === "reduce";
       const view = frame.contentWindow;
       const original = view.matchMedia.bind(view);
@@ -337,26 +500,27 @@ function host() {
           dispatchEvent: () => true,
         };
       };
-      if (!forcedReduce) {
+      if (motionParam === "full") {
         const style = node.createElement("style");
+        // Только орбита — её анимация остаётся CSS. Стрелки, пульсы, кольцо
+        // ответа и трасса переведены на SMIL: дублировать их CSS поверх нельзя.
         style.textContent = `
 @media (prefers-reduced-motion: reduce) {
   .map-edge { transition: stroke-width 0.4s ease !important; }
-  .map-station.is-working { animation: lm-core-breathe 2.4s ease-in-out infinite !important; }
-  .map-station.is-working .map-node-ring { animation: lm-core-glow 2.4s ease-in-out infinite !important; }
-  .map-clock[data-period="60"] { animation: lm-spin 60s linear infinite !important; }
-  .map-clock[data-period="600"] { animation: lm-spin 600s linear infinite !important; }
-  .map-pulse--out:not(.map-pulse--branch) { animation: lm-pulse-out-trunk 700ms ease-in-out forwards !important; }
-  .map-pulse--out.map-pulse--branch { animation: lm-pulse-out-branch 700ms ease-in-out forwards !important; }
-  .map-pulse--back:not(.map-pulse--branch) { animation: lm-pulse-back-trunk 700ms ease-in-out forwards !important; }
-  .map-pulse--back.map-pulse--branch { animation: lm-pulse-back-branch 700ms ease-in-out forwards !important; }
-  .map-answer-ring { animation: lm-answer-ring 900ms ease-out forwards !important; }
-  .map-route-link { animation: lm-route-draw 400ms ease-out, lm-route-life 60s linear forwards !important; }
+  .map-working-orbit { animation: lm-spin 1.6s linear infinite !important; }
 }`;
         node.head.append(style);
       }
+      if (motionParam === "reduce") {
+        // Полная имитация системного reduce: CSS-медиазапрос, в отличие от
+        // window.matchMedia, подменой не меняется, поэтому гасим анимации явно.
+        // Атрибут always важнее системы — его исключение сохраняем.
+        const style = node.createElement("style");
+        style.textContent = `html:not([data-lot-map-motion="always"]) * { animation: none !important; transition: none !important; }`;
+        node.head.append(style);
+      }
     }
-    log("panel-load", { width });
+    log("panel-load", { width, height: frame.getBoundingClientRect().height });
     notifyChange();
   });
 
@@ -384,6 +548,7 @@ function host() {
     }
     if (method === "tools/call" && params?.name === "get_board" && id !== undefined) {
       rpcRequests += 1;
+      rpcRequestIds.push(id);
       requests.push({ id });
       notifyChange();
     }
@@ -408,14 +573,27 @@ function host() {
       "map-narrow", "map-empty", "map-list", "map-compact",
       "motion-pulse-out", "motion-pulse-back", "motion-answer-ring", "motion-breathing",
       "motion-worn-spokes", "motion-route", "motion-clocks", "motion-reduced-motion",
+      "motion-orbit", "motion-orbit-reduce", "motion-orbit-narrow",
+      "motion-always", "motion-reduce", "feed-newest-first",
       "live-model-writing", "live-turn-ended", "badge-boundary", "refresh-manual",
-      "rpc-deny-recover",
+      "rpc-deny-recover", "rpc-no-response", "rpc-no-response-late", "rpc-no-response-poll",
+      "render-icons", "render-badges", "render-curves", "motion-working-hands",
+      "time-local-no-z", "events-only-scroll", "model-name-center", "ring-auto-window",
+      "feed-action-detail", "map-size-stable", "model-gap-thinking", "agents-running",
     ].includes(caseName)) {
       await finish("SKIP", `unknown case ${caseName}`);
       return;
     }
     status.textContent = "Running: " + caseName;
-    frame.src = "/panel.html";
+    const motionAttr = params.get("motionattr");
+  const slowTimers = params.get("slow") === "1";
+  const forceSystemFull = params.get("systemfull") === "1";
+  const panelQuery = new URLSearchParams();
+  if (motionAttr !== null) panelQuery.set("motionattr", motionAttr);
+  if (slowTimers) panelQuery.set("slow", "1");
+  if (forceSystemFull) panelQuery.set("systemfull", "1");
+  const queryString = panelQuery.toString();
+  frame.src = queryString === "" ? "/panel.html" : `/panel.html?${queryString}`;
     await waitFor(() => panelDocument, "panel load");
     const first = await nextRequest();
     void pump().catch(() => {});
@@ -617,15 +795,18 @@ function host() {
       await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "focus board");
       const button = doc().querySelector('[data-action="view-list"]');
       button.focus();
-      doc().defaultView.scrollTo(0, 160);
+      const mapTopBefore = boardState().mapTop;
+      doc().querySelector(".events-rows").scrollTop = 160;
       // Три тика опроса: начальный запрос + три ответа на опросы.
       const ticks = await waitFor(() => {
         if (replyCount < 4) return null;
         const s = boardState();
-        return s.activeAction === "view-list" && s.scrollY === 160 ? s : null;
+        return s.activeAction === "view-list" && s.eventsScrollTop === 160 ? s : null;
       }, "три тика опроса", 9000);
       assert("focus-kept", ticks.activeAction === "view-list", `activeElement=${ticks.activeAction}`);
-      assert("scroll-kept", ticks.scrollY === 160, `scrollY=${ticks.scrollY}`);
+      assert("scroll-kept", ticks.eventsScrollTop === 160, `eventsScrollTop=${String(ticks.eventsScrollTop)}`);
+      assert("map-top-stable", Math.abs((ticks.mapTop ?? 0) - (mapTopBefore ?? 0)) < 0.5,
+        `mapTop ${String(mapTopBefore)} → ${String(ticks.mapTop)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -644,6 +825,10 @@ function host() {
         return s.pulseOut > 0 ? s : null;
       }, "пульс «туда» после нового события");
       assert("motion-pulse-out-present", lit.pulseOut >= 1, `pulses=${String(lit.pulseOut)}`);
+      assert("motion-pulse-out-three-circles",
+        doc().querySelectorAll(".map-pulse--out circle animateMotion").length === 3,
+        `animateMotion=${String(doc().querySelectorAll(".map-pulse--out circle animateMotion").length)}`);
+      assert("motion-pulse-out-ripple", doc().querySelectorAll(".map-ripple").length >= 1, "рябь в точке прилёта");
       assert("motion-pulse-out-station", JSON.stringify(lit.highlightStations) === JSON.stringify(["shell"]),
         `stations=${JSON.stringify(lit.highlightStations)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
@@ -663,6 +848,10 @@ function host() {
         return s.pulseBack > 0 ? s : null;
       }, "пульс «обратно» после завершения с ошибкой");
       assert("motion-pulse-back-present", lit.pulseBack >= 1, `pulses=${String(lit.pulseBack)}`);
+      // Возврат — один кружок (спецоднение к оригиналу), красный при ошибке.
+      assert("motion-pulse-back-single",
+        doc().querySelectorAll(".map-pulse--back circle animateMotion").length === 1,
+        `animateMotion=${String(doc().querySelectorAll(".map-pulse--back circle animateMotion").length)}`);
       assert("motion-pulse-back-error-red", lit.pulseError >= 1, `red=${String(lit.pulseError)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
@@ -727,8 +916,13 @@ function host() {
       const state = boardState();
       assert("motion-worn-spokes-thicker", state.edgeWidths["model-files"] > state.edgeWidths["you-model"],
         `files=${String(state.edgeWidths["model-files"])} backbone=${String(state.edgeWidths["you-model"])}`);
-      assert("motion-worn-spokes-value", Math.abs(state.edgeWidths["model-files"] - 1.8) < 0.05,
-        `files width=${String(state.edgeWidths["model-files"])} (ожидание ~1.8)`);
+      // Новый износ: 1 + 2.6*log2(1+5)/7 ≈ 1.96.
+      assert("motion-worn-spokes-value", Math.abs(state.edgeWidths["model-files"] - 1.96) < 0.05,
+        `files width=${String(state.edgeWidths["model-files"])} (ожидание ~1.96)`);
+      assert("motion-worn-spokes-overlay",
+        doc().querySelectorAll(".map-edge-worn[data-station='files']").length === 1
+          && doc().querySelector(".map-edge-worn[data-station='files']")?.style.getPropertyValue("opacity") !== "",
+        "цветная линия поверх спицы");
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -737,18 +931,30 @@ function host() {
       const rev = snap({
         epoch: "synthetic-route", revision: 1,
         events: [
-          ev("k-you", "you", "station.you", "userMessage", "done", 1),
-          ev("k-model", "model", "station.model", "modelTurn", "done", 2),
-          ev("k-files", "files", "tool.file-read", "toolCall", "done", 3),
-          ev("k-shell", "shell", "tool.bash", "toolCall", "done", 4),
-          ev("k-network", "network", "tool.web-fetch", "toolCall", "done", 5),
+          evNow("k-you", "you", "station.you", "userMessage", "done", -25),
+          evNow("k-model", "model", "station.model", "modelTurn", "done", -20),
+          evNow("k-files", "files", "tool.file-read", "toolCall", "done", -15),
+          evNow("k-shell", "shell", "tool.bash", "toolCall", "done", -10),
+          evNow("k-network", "network", "tool.web-fetch", "toolCall", "done", -5),
         ],
       });
       plan = [rev];
       send(first.id, rev);
-      await waitFor(() => (boardState().ready && boardState().routeLinks === 2 ? boardState() : null), "трасса маршрута");
+      // you, files, shell, network (model исключён) → 4 станции, 3 звена.
+      await waitFor(() => (boardState().ready && boardState().routeLinks === 3 ? boardState() : null), "трасса маршрута");
       const state = boardState();
-      assert("motion-route-links", state.routeLinks === 2, `links=${String(state.routeLinks)}`);
+      assert("motion-route-links", state.routeLinks === 3, `links=${String(state.routeLinks)}`);
+      assert("motion-route-stops", state.routeLinks <= 7, `links=${String(state.routeLinks)}`);
+      assert("motion-route-curved", state.curveLegs === state.routeLinks,
+        `curve=${String(state.curveLegs)} из ${String(state.routeLinks)}`);
+      const headEl = [...doc().querySelectorAll(".map-route-link")].at(-1);
+      const head = state.routeLegs.at(-1);
+      assert("motion-route-head-draw",
+        head !== undefined && head.width === "1.5" && head.dashoffset === "1"
+          && headEl?.querySelector("animate") !== null,
+        `head=${JSON.stringify(head)}`);
+      assert("motion-route-head-dot", state.routeDots.length === 1 && state.routeDots[0] === "2.4",
+        `dots=${JSON.stringify(state.routeDots)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -770,6 +976,8 @@ function host() {
       assert("motion-clocks-two", state.clocks === 2, `clocks=${String(state.clocks)}`);
       assert("motion-clocks-periods", JSON.stringify(state.clockPeriods) === JSON.stringify(["60", "600"]),
         `periods=${JSON.stringify(state.clockPeriods)}`);
+      assert("motion-clocks-handarcs", state.handArcs === 2,
+        `handArcs=${String(state.handArcs)} (dasharray "1 1" + animate)`);
       assert("motion-clocks-count", state.counts.includes("×2"), `counts=${JSON.stringify(state.counts)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
@@ -791,11 +999,173 @@ function host() {
         return s.ready && s.stations === 10 && s.highlightStations.length > 0 ? s : null;
       }, "снимок при reduced-motion");
       assert("motion-reduced-motion-no-animated", state.animated === 0, `animated=${String(state.animated)}`);
+      assert("motion-reduced-motion-no-smil", state.smil === 0, `smil=${String(state.smil)}`);
       assert("motion-reduced-motion-no-pulses", state.pulseOut === 0 && state.pulseBack === 0 && state.answerRings === 0,
         `pulses=${String(state.pulseOut)}/${String(state.pulseBack)} rings=${String(state.answerRings)}`);
       assert("motion-reduced-motion-no-clocks", state.clocks === 0, `clocks=${String(state.clocks)}`);
       assert("motion-reduced-motion-status-text", state.statusTexts.length === 10 && state.statusTexts.every((text) => text.length > 0),
         "статусы на месте");
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "motion-orbit") {
+      // Кольцо «модель думает» (0.3.4). Запуск с motion=full (система может
+      // быть reduce — стенд возвращает анимации). Кольцо внутри ядра, радиус
+      // больше дуги контекста, матрица transform меняется, дуга неподвижна;
+      // после успокоения модели кольца нет.
+      const turn = ev("k-orbit", "model", "station.model", "modelTurn", "running", 3);
+      const done = { ...turn, status: "done" };
+      const ring = { status: "measured", numerator: 50, denominator: 200 };
+      const rev1 = snap({ epoch: "synthetic-orbit", revision: 1, events: [turn], ring });
+      const rev2 = snap({ epoch: "synthetic-orbit", revision: 2, events: [done], ring });
+      hold = true;
+      plan = [rev2];
+      send(first.id, rev1);
+      const lit = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.workingOrbit > 0 ? s : null;
+      }, "кольцо работает");
+      assert("motion-orbit-present", lit.workingOrbit === 1, `orbit=${String(lit.workingOrbit)}`);
+      assert("motion-orbit-inside-model",
+        doc().querySelector('.map-station[data-station="model"] .map-working-orbit') !== null,
+        "кольцо внутри g[data-station=model]");
+      assert("motion-orbit-radius-beyond-context", (() => {
+        const orbit = doc().querySelector(".map-working-orbit");
+        const arc = doc().querySelector(".map-ring-arc");
+        if (orbit === null || arc === null) return false;
+        return Number(orbit.getAttribute("r")) > Number(arc.getAttribute("r"));
+      })(), "радиус кольца больше дуги контекста");
+      const t1 = lit.orbitTransform;
+      const dash1 = doc().querySelector(".map-ring-arc")?.style.getPropertyValue("stroke-dasharray") ?? null;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const after = boardState();
+      assert("motion-orbit-rotates", t1 !== null && after.orbitTransform !== null && t1 !== after.orbitTransform,
+        `transform ${String(t1)} → ${String(after.orbitTransform)}`);
+      assert("motion-orbit-context-arc-still",
+        after.ringArc === 1
+          && (doc().querySelector(".map-ring-arc")?.style.getPropertyValue("stroke-dasharray") ?? null) === dash1,
+        "дуга контекста на месте и неподвижна");
+      const calm = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.workingOrbit === 0 ? s : null;
+      }, "кольцо снято после успокоения");
+      assert("motion-orbit-removed", calm.workingOrbit === 0, `orbit=${String(calm.workingOrbit)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "motion-orbit-reduce" || caseName === "motion-orbit-narrow") {
+      // Кольца нет при принудительном reduce и в узкой компоновке (ядра нет).
+      const narrow = caseName === "motion-orbit-narrow";
+      const turn = ev("k-orbit", "model", "station.model", "modelTurn", "running", 3);
+      const rev = snap({ epoch: "synthetic-orbit-off", revision: 1, events: [turn] });
+      plan = [rev];
+      send(first.id, rev);
+      await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.stations === 10 ? s : null;
+      }, narrow ? "узкая компоновка с работающей моделью" : "снимок при reduce");
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const state = boardState();
+      assert(narrow ? "motion-orbit-narrow-absent" : "motion-orbit-reduce-absent",
+        state.workingOrbit === 0, `orbit=${String(state.workingOrbit)}`);
+      // В узкой компоновке ядра нет, но станция модели — обычный узел, поэтому
+      // её ореол/стрелки (SMIL) законны; при reduce SMIL запрещён.
+      if (!narrow) assert("motion-orbit-reduce-no-smil", state.smil === 0, `smil=${String(state.smil)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "motion-always") {
+      // Системный reduce (motion=reduce) + атрибут always от сервера: атрибут
+      // важнее системы — анимации есть, кольцо вращается.
+      const turn = ev("k-always", "model", "station.model", "modelTurn", "running", 3);
+      const rev = snap({ epoch: "synthetic-always", revision: 1, events: [turn] });
+      plan = [rev];
+      send(first.id, rev);
+      const lit = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.animated > 0 && s.workingOrbit > 0 ? s : null;
+      }, "анимации при always поверх системного reduce");
+      assert("motion-always-animated", lit.animated > 0, `animated=${String(lit.animated)}`);
+      const t1 = lit.orbitTransform;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const t2 = boardState().orbitTransform;
+      assert("motion-always-orbit-rotates", t1 !== null && t2 !== null && t1 !== t2,
+        `transform ${String(t1)} → ${String(t2)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "motion-reduce") {
+      // Системный full (systemfull=1) + атрибут reduce: анимируемых элементов
+      // ноль — атрибут гасит анимации независимо от системы.
+      const rev = snap({
+        epoch: "synthetic-reduce-attr", revision: 1,
+        events: [ev("k-red", "files", "tool.file-read", "toolCall", "running", 3)],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.stations === 10 ? s : null;
+      }, "снимок при принудительном reduce");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const state = boardState();
+      assert("motion-reduce-no-animated", state.animated === 0, `animated=${String(state.animated)}`);
+      assert("motion-reduce-no-smil", state.smil === 0, `smil=${String(state.smil)}`);
+      assert("motion-reduce-no-orbit", state.workingOrbit === 0, `orbit=${String(state.workingOrbit)}`);
+      assert("motion-reduce-no-effects",
+        state.pulseOut === 0 && state.pulseBack === 0 && state.answerRings === 0 && state.clocks === 0,
+        "ни пульсов, ни колец, ни стрелок");
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "feed-newest-first") {
+      // Лента «новые сверху» (0.3.4): порядок DOM — от нового к старому, у
+      // строк есть data-event-key; при добавлении новых событий сверху
+      // просматриваемая строка остаётся на месте (якорь прокрутки). Лента из
+      // 60 строк — чтобы прокрутка действительно была.
+      const events = [];
+      for (let index = 0; index < 60; index += 1) {
+        events.push(ev(`k-old-${String(index)}`, "files", "tool.file-read", "toolCall", "done", index + 1));
+      }
+      const rev1 = snap({ epoch: "synthetic-feed", revision: 1, events });
+      plan = [rev1];
+      send(first.id, rev1);
+      const state = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.feedKeys.length === 60 ? s : null;
+      }, "лента из 60 строк");
+      assert("feed-newest-first",
+        JSON.stringify(state.feedKeys.slice(0, 3)) === JSON.stringify(["k-old-59", "k-old-58", "k-old-57"]),
+        `первые=${JSON.stringify(state.feedKeys.slice(0, 3))}`);
+      assert("feed-keys-attached", doc().querySelectorAll("[data-event-key]").length === 60,
+        "у строк ленты есть data-event-key");
+      const anchorRow = doc().querySelector('[data-event-key="k-old-30"]');
+      doc().querySelector(".events-rows").scrollTop = 160;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const beforeTop = anchorRow.getBoundingClientRect().top;
+      const beforeScroll = boardState().eventsScrollTop;
+      assert("feed-scrolled", beforeScroll > 0, `eventsScrollTop=${String(beforeScroll)}`);
+      const rev2 = snap({
+        epoch: "synthetic-feed", revision: 2,
+        events: [...events, ev("k-newer-1", "memory", "tool.memory", "toolCall", "done", 61),
+          ev("k-newer-2", "agents", "tool.agent", "toolCall", "done", 62)],
+      });
+      plan = [rev2];
+      const moved = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.feedKeys[0] === "k-newer-2" ? s : null;
+      }, "две новые строки сверху");
+      const afterTop = doc().querySelector('[data-event-key="k-old-30"]').getBoundingClientRect().top;
+      assert("feed-anchor-kept", Math.abs(afterTop - beforeTop) < 1.5,
+        `top ${beforeTop.toFixed(1)} → ${afterTop.toFixed(1)}, eventsScrollTop ${String(beforeScroll)} → ${String(moved.eventsScrollTop)}`);
+      assert("feed-newest-first-after",
+        JSON.stringify(moved.feedKeys.slice(0, 3)) === JSON.stringify(["k-newer-2", "k-newer-1", "k-old-59"]),
+        `первые=${JSON.stringify(moved.feedKeys.slice(0, 3))}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -996,6 +1366,597 @@ function host() {
       return;
     }
 
+    if (caseName === "rpc-no-response") {
+      // Хост не отвечает вовсе (0.3.4): тайм-аут RPC 45 с сжат серверной
+      // вставкой до 300 мс. Просроченный запрос не должен висеть: rpc-failed,
+      // подсказка, кнопка «Обновить», остановленный опрос; поздний ответ этой
+      // попытки отбрасывается; «Обновить» с успешным ответом восстанавливает.
+      const failed = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.badgeClass?.includes("fail") && s.note !== null ? s : null;
+      }, "rpc-failed после тайм-аута", 10000);
+      assert("rpc-no-response-failed", failed.badgeClass?.includes("fail") === true, `badge=${String(failed.badgeText)}`);
+      assert("rpc-no-response-hint",
+        failed.note !== null && failed.note.includes("Обновить") && failed.note.includes("get_board"),
+        `note=${String(failed.note)}`);
+      assert("rpc-no-response-refresh", failed.refreshButton === true, "кнопка «Обновить» на месте");
+      const requestsAtFail = rpcRequests;
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS * 2 + 800));
+      assert("rpc-no-response-poll-stopped", rpcRequests === requestsAtFail,
+        `rpc за 2+ интервала=${String(rpcRequests)}`);
+      // Поздний ответ просроченной попытки не применяется.
+      const lateSnap = snap({
+        epoch: "synthetic-late-after-timeout", revision: 1,
+        events: [ev("k-late", "shell", "tool.bash", "toolCall", "done", 1)],
+      });
+      send(first.id, lateSnap);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const afterLate = boardState();
+      assert("rpc-no-response-late-ignored",
+        afterLate.badgeClass?.includes("fail") === true
+          && afterLate.binding !== "epoch=synthetic-late-after-timeout rev=1",
+        `badge=${String(afterLate.badgeText)} binding=${String(afterLate.binding)}`);
+      // «Обновить» с успешным ответом снимает паузу и возобновляет опрос.
+      const readySnap = snap({
+        epoch: "synthetic-no-response-recovered", revision: 1,
+        events: [ev("k-rec", "model", "station.model", "modelTurn", "running", 1)],
+      });
+      plan = [readySnap];
+      doc().querySelector('[data-action="refresh"]').click();
+      const recovered = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.badgeClass?.includes("ok")
+          && s.binding === "epoch=synthetic-no-response-recovered rev=1" ? s : null;
+      }, "восстановление после тайм-аута");
+      assert("rpc-no-response-recovered", recovered.badgeClass?.includes("ok") === true,
+        `binding=${String(recovered.binding)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "rpc-no-response-late") {
+      // Поздний ответ просроченной попытки (замечание приёмки 0.3.4): первый
+      // запрос держится стендом → rpc-failed; «Обновить» — второй запрос, тоже
+      // держится; стенд отвечает на первый (чужая epoch) — состояние и привязка
+      // не меняются; повторное «Обновить» во время второго запроса не даёт
+      // нового запроса; ответ на второй → ready и ровно один объединённый
+      // запрос. Раньше finally просроченной попытки снимал inflight с новой
+      // попытки и отправлял дубликат.
+      hold = true;
+      plan = [];
+      const failed = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.badgeClass?.includes("fail") && s.note !== null ? s : null;
+      }, "rpc-failed после тайм-аута", 9000);
+      assert("rpc-no-response-late-failed", failed.badgeClass?.includes("fail") === true, `badge=${String(failed.badgeText)}`);
+      assert("rpc-no-response-late-single-request", rpcRequests === 1, `rpc=${String(rpcRequests)}`);
+      doc().querySelector('[data-action="refresh"]').click();
+      await waitFor(() => (rpcRequestIds.length >= 2 ? rpcRequestIds[1] : null), "второй запрос", 9000);
+      assert("rpc-no-response-late-second-request", rpcRequests === 2, `rpc=${String(rpcRequests)}`);
+      // Поздний ответ на первый запрос — с чужой epoch. Ожидания короткие:
+      // второй запрос живёт только 300 мс (slow=1), и все шаги должны успеть
+      // до его тайм-аута.
+      send(rpcRequestIds[0], snap({
+        epoch: "synthetic-late-foreign", revision: 1,
+        events: [ev("k-late-foreign", "shell", "tool.bash", "toolCall", "done", 1)],
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const afterLate = boardState();
+      assert("rpc-no-response-late-ignored",
+        afterLate.badgeClass?.includes("fail") === true
+          && afterLate.binding !== "epoch=synthetic-late-foreign rev=1",
+        `badge=${String(afterLate.badgeText)} binding=${String(afterLate.binding)}`);
+      // Повторное «Обновить» во время второго запроса — новый запрос не отправляется.
+      doc().querySelector('[data-action="refresh"]').click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert("rpc-no-response-late-no-extra-request", rpcRequests === 2, `rpc=${String(rpcRequests)}`);
+      // Ответ на второй запрос → ready; после него ровно один объединённый запрос.
+      send(rpcRequestIds[1], snap({
+        epoch: "synthetic-late-recovered", revision: 1,
+        events: [ev("k-late-rec", "model", "station.model", "modelTurn", "running", 1)],
+      }));
+      const recovered = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.badgeClass?.includes("ok")
+          && s.binding === "epoch=synthetic-late-recovered rev=1" ? s : null;
+      }, "готовность после ответа на второй запрос");
+      assert("rpc-no-response-late-recovered", recovered.badgeClass?.includes("ok") === true,
+        `binding=${String(recovered.binding)}`);
+      const combined = await waitFor(() => (rpcRequests >= 3 ? rpcRequests : null), "объединённый запрос", 2000);
+      assert("rpc-no-response-late-one-combined", combined === 3, `rpc=${String(combined)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "rpc-no-response-poll") {
+      // Зависший запрос опроса (замечание приёмки 0.3.4): успешный первый
+      // снимок, опрос идёт; следующий запрос опроса держится стендом, тик во
+      // время полёта выставляет объединённое перечитывание; тайм-аут →
+      // rpc-failed, опрос остановлен; «Обновить» → ровно один новый запрос (без
+      // дубликата из унаследованного pendingRefresh), опрос возобновлён.
+      hold = true;
+      plan = [];
+      send(first.id, snap({
+        epoch: "synthetic-poll-ok", revision: 1,
+        events: [
+          ev("k-poll-you", "you", "station.you", "userMessage", "done", 1),
+          ev("k-poll-model", "model", "station.model", "modelTurn", "running", 2),
+        ],
+      }));
+      await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.badgeClass?.includes("ok") && s.binding === "epoch=synthetic-poll-ok rev=1" ? s : null;
+      }, "начальный снимок");
+      await waitFor(() => (rpcRequestIds.length >= 2 ? rpcRequestIds[1] : null), "запрос опроса", 9000);
+      assert("rpc-no-response-poll-request-held", rpcRequests === 2, `rpc=${String(rpcRequests)}`);
+      const failed = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.badgeClass?.includes("fail") && s.note !== null ? s : null;
+      }, "rpc-failed после тайм-аута", 9000);
+      assert("rpc-no-response-poll-failed", failed.badgeClass?.includes("fail") === true, `badge=${String(failed.badgeText)}`);
+      const atFail = rpcRequests;
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS * 2 + 800));
+      assert("rpc-no-response-poll-stopped", rpcRequests === atFail, `rpc=${String(rpcRequests)}`);
+      doc().querySelector('[data-action="refresh"]').click();
+      await waitFor(() => (rpcRequestIds.length >= 3 ? rpcRequestIds[2] : null), "запрос после «Обновить»", 9000);
+      assert("rpc-no-response-poll-single", rpcRequests === 3, `rpc=${String(rpcRequests)}`);
+      send(rpcRequestIds[2], snap({
+        epoch: "synthetic-poll-recovered", revision: 1,
+        events: [ev("k-poll-rec", "model", "station.model", "modelTurn", "running", 3)],
+      }));
+      const recovered = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.badgeClass?.includes("ok")
+          && s.binding === "epoch=synthetic-poll-recovered rev=1" ? s : null;
+      }, "готовность после «Обновить»");
+      assert("rpc-no-response-poll-recovered", recovered.badgeClass?.includes("ok") === true,
+        `binding=${String(recovered.binding)}`);
+      // Дубликата нет: следующий запрос приходит только от возобновлённого
+      // опроса (интервал сжат до 200 мс, поэтому окно 100 мс его не ловит).
+      const atRecovery = rpcRequests;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert("rpc-no-response-poll-no-duplicate", rpcRequests === atRecovery,
+        `rpc=${String(rpcRequests)} (сразу после восстановления ${String(atRecovery)})`);
+      const resumed = await waitFor(() => (rpcRequests >= atRecovery + 1 ? rpcRequests : null), "опрос возобновлён", 6000);
+      assert("rpc-no-response-poll-resumed", resumed >= atRecovery + 1, `rpc=${String(resumed)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "render-icons") {
+      // 10 иконок во всех компоновках; у каждой есть фигура, и она идёт после
+      // заливки кольца в DOM (иначе круг её закрывает).
+      const rev = snap({ epoch: "synthetic-icons", revision: 1, events: NORMAL_EVENTS });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "иконки");
+      assert("render-icons-ten", state.icons === 10, `icons=${String(state.icons)}`);
+      assert("render-icons-shapes", state.iconShapes, "у каждой иконки есть path/rect/circle");
+      assert("render-icons-above-ring", state.iconAboveRing, "иконка после map-node-ring в DOM");
+      assert("render-icons-labels-inside", state.labelsInsideViewbox.length === 0,
+        `outside=${state.labelsInsideViewbox.join(",")}`);
+      const coreIcon = doc().querySelector('.map-station[data-station="model"] .map-node-icon path');
+      assert("render-icons-core-chip", coreIcon !== null && (coreIcon.getAttribute("d") ?? "").length > 0,
+        "чип в ядре как эмблема");
+      // Спица «Вы — Модель» (0.3.4, п. 3.2): в wide/compact конец `to` — само
+      // ядро; путь не должен быть нулевой длины. Проверяется статическая спица,
+      // не звено маршрута: ровно девять .map-edge, у каждого длина > 20, у
+      // you-model концы — на радиусе узла «Вы» и на радиусе ступицы ядра.
+      assert("render-icons-edges", state.edgeCount === 9, `edges=${String(state.edgeCount)}`);
+      const shortEdge = state.edgeLengths.find(({ length }) => !(length > 20));
+      assert("render-icons-edge-length", state.edgeLengths.length === 9 && shortEdge === undefined,
+        `lengths=${state.edgeLengths.map(({ edge, length }) => `${edge}:${length.toFixed(1)}`).join(",")}`);
+      const youModel = state.youModel;
+      const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      const onRadius = (end, center, radius) => Math.abs(distance(end, center) - radius) <= 2;
+      const youModelOk = youModel !== null
+        && ((onRadius(youModel.ends[0], youModel.you, youModel.you.r)
+          && onRadius(youModel.ends[1], youModel.core, youModel.core.r + 8))
+          || (onRadius(youModel.ends[1], youModel.you, youModel.you.r)
+            && onRadius(youModel.ends[0], youModel.core, youModel.core.r + 8)));
+      assert("render-icons-you-model", youModelOk && youModel.length > 20,
+        youModel === null
+          ? "спица you-model не найдена"
+          : `len=${youModel.length.toFixed(1)} ends=${JSON.stringify(youModel.ends)} you=${JSON.stringify(youModel.you)} core=${JSON.stringify(youModel.core)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "render-badges") {
+      // ×N с кружком позади текста; красный счётчик с кружком после сообщения «Вы».
+      const rev = snap({
+        epoch: "synthetic-badges", revision: 1,
+        events: [
+          ev("k-you", "you", "station.you", "userMessage", "done", 1),
+          ev("k-f1", "files", "tool.file-read", "toolCall", "running", 2),
+          ev("k-f2", "files", "tool.file-write", "toolCall", "running", 3),
+          ev("k-shell-err", "shell", "tool.bash", "toolCall", "error", 4),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(() => (boardState().ready && boardState().badgeCircles > 0 ? boardState() : null), "бейджи");
+      assert("render-badges-count", state.counts.includes("×2"), `counts=${JSON.stringify(state.counts)}`);
+      const group = doc().querySelector('.map-station[data-station="files"]');
+      const kids = group === null ? [] : [...group.children];
+      const badgeIndex = kids.findIndex((el) => el.classList.contains("map-badge"));
+      const textIndex = kids.findIndex((el) => el.classList.contains("map-node-count"));
+      assert("render-badges-circle-behind", badgeIndex >= 0 && textIndex > badgeIndex,
+        `badge=${String(badgeIndex)} text=${String(textIndex)}`);
+      assert("render-badges-fault", state.alertBadges === 1 && state.alerts.includes("1"),
+        `alerts=${JSON.stringify(state.alerts)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "render-curves") {
+      const rev = snap({
+        epoch: "synthetic-curves", revision: 1,
+        events: [
+          evNow("k-you", "you", "station.you", "userMessage", "done", -20),
+          evNow("k-model", "model", "station.model", "modelTurn", "done", -16),
+          evNow("k-files", "files", "tool.file-read", "toolCall", "done", -12),
+          evNow("k-shell", "shell", "tool.bash", "toolCall", "done", -8),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(() => (boardState().ready && boardState().routeLinks >= 2 ? boardState() : null), "кривые маршрута");
+      assert("render-curves-all-q", state.curveLegs === state.routeLinks,
+        `curve=${String(state.curveLegs)} из ${String(state.routeLinks)}`);
+      const link = doc().querySelector(".map-route-link");
+      const computed = link === null ? null : getComputedStyle(link).stroke;
+      const trailVar = getComputedStyle(doc().documentElement).getPropertyValue("--trail").trim();
+      const hexToRgb = (hex) => {
+        const m = /^#([0-9a-f]{6})$/i.exec(hex);
+        if (m === null) return null;
+        const n = Number.parseInt(m[1], 16);
+        return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+      };
+      assert("render-curves-trail-color", computed !== null && computed === hexToRgb(trailVar),
+        `stroke=${String(computed)} --trail=${trailVar}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "motion-working-hands") {
+      const turn = ev("k-work", "files", "tool.file-read", "toolCall", "running", 3);
+      const rev = snap({ epoch: "synthetic-hands", revision: 1, events: [turn] });
+      plan = [rev];
+      send(first.id, rev);
+      const lit = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.beats > 0 && s.clocks > 0 ? s : null;
+      }, "ореол, кольцо, стрелки");
+      assert("motion-working-halo", lit.halos >= 1, `halos=${String(lit.halos)}`);
+      assert("motion-working-beat", lit.beats === 1, `beats=${String(lit.beats)}`);
+      assert("motion-working-two-clocks", lit.clocks === 2, `clocks=${String(lit.clocks)}`);
+      assert("motion-working-smil", lit.smil > 0, `smil=${String(lit.smil)}`);
+      // Принудительный reduce: JS не создаёт ни SMIL, ни  orbиты.
+      doc().documentElement.setAttribute("data-lot-map-motion", "reduce");
+      doc().dispatchEvent(new Event("resize"));
+      const calm = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.smil === 0 ? s : null;
+      }, "reduce гасит SMIL");
+      assert("motion-working-reduce-no-smil", calm.smil === 0, `smil=${String(calm.smil)}`);
+      assert("motion-working-reduce-no-clocks", calm.clocks === 0, `clocks=${String(calm.clocks)}`);
+      assert("motion-working-reduce-static-halo", calm.halos >= 1, `halos=${String(calm.halos)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "time-local-no-z") {
+      const iso = "2026-12-03T12:03:00Z";
+      const rev = snap({
+        epoch: "synthetic-time", revision: 1,
+        events: [{ ...ev("k-time", "shell", "tool.bash", "toolCall", "done", 1), startedAt: iso, endedAt: iso }],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(() => (boardState().ready && boardState().rowTimes.length === 1 ? boardState() : null), "строка времени");
+      const view = doc().defaultView;
+      const expected = new view.Intl.DateTimeFormat(undefined, {
+        hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
+      }).format(new Date(iso));
+      const zone = new view.Intl.DateTimeFormat(undefined, { timeZoneName: "longOffset" }).formatToParts(new Date(iso))
+        .find((part) => part.type === "timeZoneName")?.value ?? "?";
+      assert("time-local-format", /^\d{2}:\d{2}:\d{2}$/.test(state.rowTimes[0] ?? ""), `time=${String(state.rowTimes[0])}`);
+      assert("time-local-no-z", !state.rowTimes[0]?.includes("Z"), `time=${String(state.rowTimes[0])}`);
+      assert("time-local-equals-browser", state.rowTimes[0] === expected,
+        `time=${String(state.rowTimes[0])} expected=${expected} (${zone})`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "events-only-scroll") {
+      const events = [];
+      for (let index = 0; index < 60; index += 1) {
+        events.push(ev(`k-ev-${String(index)}`, "files", "tool.file-read", "toolCall", "done", index + 1));
+      }
+      const rev1 = snap({ epoch: "synthetic-scroll", revision: 1, events });
+      plan = [rev1];
+      send(first.id, rev1);
+      const base = await waitFor(() => (boardState().ready && boardState().feedRows === 60 ? boardState() : null), "лента со скроллом");
+      assert("events-page-not-scrollable", base.documentScrollable === false,
+        `scrollHeight>innerHeight=${String(base.documentScrollable)}`);
+      assert("events-window-scroll-zero", base.scrollY === 0, `scrollY=${String(base.scrollY)}`);
+      const topBefore = base.mapTop;
+      const heightBefore = base.nowLineHeight;
+      doc().querySelector(".events-rows").scrollTop = 160;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const scrolled = boardState();
+      assert("events-rows-scrolled", scrolled.eventsScrollTop === 160, `eventsScrollTop=${String(scrolled.eventsScrollTop)}`);
+      assert("events-map-top-stable", Math.abs((scrolled.mapTop ?? 0) - (topBefore ?? 0)) < 0.5,
+        `mapTop ${String(topBefore)} → ${String(scrolled.mapTop)}`);
+      // Размер карты не зависит от прокрутки и заполненности списка (0.3.4,
+      // правки приёмки): сжатие карты при 60 строках было дефектом.
+      assert("events-map-size-stable", Math.abs((scrolled.mapHeight ?? 0) - (base.mapHeight ?? 0)) <= 1
+        && Math.abs((scrolled.mapWidth ?? 0) - (base.mapWidth ?? 0)) <= 1,
+        `map ${String(base.mapWidth)}×${String(base.mapHeight)} → ${String(scrolled.mapWidth)}×${String(scrolled.mapHeight)}`);
+      // Появление строки «Сейчас» не двигает карту.
+      const rev2 = snap({
+        epoch: "synthetic-scroll", revision: 2,
+        events: [...events, ev("k-now", "model", "station.model", "modelTurn", "running", 61)],
+      });
+      plan = [rev2];
+      const nowShown = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.nowLine !== null ? s : null;
+      }, "строка «Сейчас»");
+      assert("events-now-line-height-stable", Math.abs((nowShown.nowLineHeight ?? 0) - (heightBefore ?? 0)) < 0.5,
+        `nowSlot ${String(heightBefore)} → ${String(nowShown.nowLineHeight)}`);
+      assert("events-now-map-top-stable", Math.abs((nowShown.mapTop ?? 0) - (topBefore ?? 0)) < 0.5,
+        `mapTop ${String(topBefore)} → ${String(nowShown.mapTop)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "model-name-center") {
+      const short = snap({ epoch: "synthetic-model-name", revision: 1, events: [], modelName: "opus-4.6" });
+      plan = [short];
+      send(first.id, short);
+      const named = await waitFor(() => (boardState().ready && boardState().coreNameText !== null ? boardState() : null), "имя модели");
+      assert("model-name-short", named.coreNameText === "opus-4.6", `core=${String(named.coreNameText)}`);
+      const coreGroup = doc().querySelector('.map-station[data-station="model"]');
+      assert("model-name-title", (coreGroup?.querySelector("title")?.textContent ?? "").includes("opus-4.6"),
+        `title=${coreGroup?.querySelector("title")?.textContent ?? ""}`);
+      const long = snap({ epoch: "synthetic-model-name", revision: 2, events: [], modelName: "provider/very-long-model-name-20261203-extra" });
+      plan = [long];
+      const fitted = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.coreNameText !== null && s.coreNameText !== "opus-4.6" ? s : null;
+      }, "длинное имя уложено");
+      const nameNode = doc().querySelector(".map-core-name");
+      const box = nameNode?.getBBox() ?? null;
+      const ring = doc().querySelector('.map-station[data-station="model"] .map-node-ring');
+      const r = ring === null ? null : Number(ring.getAttribute("r"));
+      assert("model-name-long-fits", box !== null && r !== null && box.width <= r * 2 && box.height <= r * 2,
+        `bbox=${box === null ? "null" : `${box.width.toFixed(1)}x${box.height.toFixed(1)}`} r=${String(r)}`);
+      const fallback = snap({ epoch: "synthetic-model-name-fallback", revision: 1, events: [] });
+      plan = [fallback];
+      const plain = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.coreNameText !== null && s.coreNameText !== fitted.coreNameText ? s : null;
+      }, "запасная «Модель»");
+      assert("model-name-fallback", plain.coreNameText === "Модель" || plain.coreNameText === "Model",
+        `core=${String(plain.coreNameText)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "ring-auto-window") {
+      const rev = snap({
+        epoch: "synthetic-ring-auto", revision: 1, events: NORMAL_EVENTS,
+        ring: { status: "measured", numerator: 270900, denominator: 1000000 },
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(() => (boardState().ready && boardState().ringArc === 1 ? boardState() : null), "авто-окно");
+      assert("ring-auto-line", state.ringLine !== null && state.ringLine.includes("270900 / 1000000")
+        && state.ringLine.includes("27%"), `line=${String(state.ringLine)}`);
+      const dash = Number.parseFloat((state.ringArcDasharray ?? "0").split(",")[0] ?? "0");
+      // round1(270900/1000000*100) = 27.1; 54% от ручных 500000 быть не должно.
+      assert("ring-auto-arc", Math.abs(dash - 27.1) < 0.05, `dasharray=${String(state.ringArcDasharray)} (не 54 от ручных 500000)`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "feed-action-detail") {
+      const rev = snap({
+        epoch: "synthetic-detail", revision: 1,
+        events: [
+          { ...ev("k-you", "you", "station.you", "userMessage", "done", 1) },
+          { ...ev("k-files", "files", "tool.file-read", "toolCall", "done", 2), detail: "tests/session.test.ts" },
+          { ...ev("k-shell", "shell", "tool.bash", "toolCall", "done", 3), detail: "Run the whole test suite…" },
+          { ...ev("k-model", "model", "station.model", "modelTurn", "done", 4) },
+          // Строка без подписи: запасная подпись -station.* совпадает со
+          // станцией — второй раз её выводить не должны (0.3.4, правки приёмки).
+          { ...ev("k-memory", "memory", "station.memory", "toolCall", "done", 5) },
+        ],
+        modelName: "opus-4.6",
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(() => (boardState().ready && boardState().feedKeys.length === 5 ? boardState() : null), "подпись действия");
+      assert("feed-detail-station", JSON.stringify(state.rowStations) === JSON.stringify(["Память", "Модель", "Shell", "Файлы", "Вы"]),
+        `stations=${JSON.stringify(state.rowStations)}`);
+      assert("feed-detail-values",
+        state.rowDetails[0] === "opus-4.6"
+          && state.rowDetails[1] === "Run the whole test suite…"
+          && state.rowDetails[2] === "tests/session.test.ts"
+          && state.rowDetails[3] === "новое сообщение",
+        `details=${JSON.stringify(state.rowDetails)}`);
+      assert("feed-detail-count", state.rowDetails.length === 4,
+        `row-detail=${String(state.rowDetails.length)} (у строки «Память» повтора нет)`);
+      assert("feed-detail-no-canary", doc().body.innerText.includes("CANARY") === false, "канарок аргументов нет");
+      assert("feed-detail-no-station-repeat",
+        state.rowDetails.every((detail) => !state.rowStations.includes(detail)),
+        `details=${JSON.stringify(state.rowDetails)} stations=${JSON.stringify(state.rowStations)}`);
+      // Статус прижат вправо во всех строках — и с подписью, и без неё (0.3.4,
+      // п. 3.3): правые края совпадают (допуск 1 px), высоты строк равны.
+      const rights = state.statusRights;
+      const heights = state.rowBoxHeights;
+      const rightSpread = rights.length === 5 ? Math.max(...rights) - Math.min(...rights) : null;
+      const heightSpread = heights.length === 5 ? Math.max(...heights) - Math.min(...heights) : null;
+      assert("feed-status-aligned", rightSpread !== null && rightSpread <= 1,
+        `rights=${rights.map((right) => right.toFixed(1)).join(",")}`);
+      assert("feed-row-heights-equal", heightSpread !== null && heightSpread <= 1,
+        `heights=${heights.map((height) => height.toFixed(1)).join(",")}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "model-gap-thinking") {
+      // «Модель думает» между шагами (0.3.4, п. 3.4): событие-заполнитель
+      // modelTurn running сверху ленты, завершённые шаги до него. Ядро, орбита
+      // и строка «Сейчас: Модель пишет» уже строятся на status running.
+      const rev = snap({
+        epoch: "synthetic-model-gap", revision: 1,
+        events: [
+          ev("k-gap-done-1", "files", "tool.file-read", "toolCall", "done", 1),
+          ev("k-gap-done-2", "shell", "tool.bash", "toolCall", "done", 2),
+          ev("k-gap-you", "you", "station.you", "userMessage", "done", 3),
+          { ...ev("k-gap-model", "model", "station.model", "modelTurn", "running", 4) },
+        ],
+        modelName: "opus-4.6",
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().feedKeys.length === 4 ? boardState() : null),
+        "заполнитель модели",
+      );
+      const runningRows = state.feedRowStatusClasses
+        .map((className, index) => ({ className, index }))
+        .filter(({ className }) => className.split(/\s+/).includes("st-running"));
+      assert("model-gap-single-running",
+        runningRows.length === 1 && state.feedRowStations[runningRows[0].index] === "Модель",
+        `running=${JSON.stringify(runningRows)} stations=${JSON.stringify(state.feedRowStations)}`);
+      assert("model-gap-top-two", runningRows.length === 1 && runningRows[0].index < 2,
+        `index=${String(runningRows[0]?.index)}`);
+      assert("model-gap-now-line", (state.nowLine ?? "").includes("Модель пишет"),
+        `now=${String(state.nowLine)}`);
+      assert("model-gap-core-working", state.workingCore === true, `is-working=${String(state.workingCore)}`);
+      assert("model-gap-orbit", state.workingOrbit > 0, `orbit=${String(state.workingOrbit)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-running") {
+      // Станция «Агенты» (0.3.4, п. 3.1): снимок с завершёнными Файлы и Shell
+      // и одним идущим субагентом. Лента, узел и строка «Сейчас» — на running.
+      const rev = snap({
+        epoch: "synthetic-agents-running", revision: 1,
+        events: [
+          ev("k-agents-files", "files", "tool.file-read", "toolCall", "done", 1),
+          ev("k-agents-shell", "shell", "tool.bash", "toolCall", "done", 2),
+          ev("k-agents-child", "agents", "tool.agent", "childSession", "running", 3),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().feedKeys.length === 3 ? boardState() : null),
+        "станция Агенты",
+      );
+      const agentRow = state.feedRowStations.indexOf("Агенты");
+      assert("agents-feed-row-running",
+        agentRow >= 0 && state.feedRowStatusClasses[agentRow].split(/\s+/).includes("st-running"),
+        `rows=${JSON.stringify(state.feedRowStations)} classes=${JSON.stringify(state.feedRowStatusClasses)}`);
+      const agentNode = state.stationNodes.find((entry) => entry.station === "agents");
+      assert("agents-node-running",
+        agentNode !== undefined && agentNode.classes.split(/\s+/).includes("st-running"),
+        `classes=${String(agentNode?.classes)}`);
+      const agentRowEl = [...doc().querySelectorAll(".events .row[data-event-key]")]
+        .find((row) => row.querySelector(".row-station")?.textContent.trim() === "Агенты");
+      const rowStatusText = agentRowEl?.querySelector(".row-status")?.textContent.trim() ?? null;
+      assert("agents-status-label-matches",
+        agentNode !== undefined && rowStatusText !== null && agentNode.statusText === rowStatusText,
+        `узел=${String(agentNode?.statusText)} строка=${String(rowStatusText)}`);
+      assert("agents-now-line", (state.nowLine ?? "").includes("Агенты (1)"),
+        `now=${String(state.nowLine)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "map-size-stable") {
+      // Размер карты не зависит от числа событий (правки приёмки 0.3.4): при
+      // полном списке из 60 строк сжимается только список, рисунок карты —
+      // нет. Сравнение с допуском 1 px (округление getBoundingClientRect).
+      const few = [];
+      for (let index = 0; index < 4; index += 1) {
+        few.push(ev(`k-few-${String(index)}`, "files", "tool.file-read", "toolCall", "done", index + 1));
+      }
+      const many = [];
+      for (let index = 0; index < 60; index += 1) {
+        many.push(ev(`k-many-${String(index)}`, "files", "tool.file-read", "toolCall", "done", index + 1));
+      }
+      const rev1 = snap({ epoch: "synthetic-map-size", revision: 1, events: few });
+      plan = [rev1];
+      send(first.id, rev1);
+      const small = await waitFor(() => (boardState().ready && boardState().feedRows === 4 ? boardState() : null), "4 события");
+      const rev2 = snap({ epoch: "synthetic-map-size", revision: 2, events: many });
+      plan = [rev2];
+      const big = await waitFor(() => (boardState().ready && boardState().feedKeys.length === 60 ? boardState() : null), "60 событий");
+      assert("map-size-width-stable",
+        small.mapWidth !== null && big.mapWidth !== null && Math.abs(small.mapWidth - big.mapWidth) <= 1,
+        `mapWidth ${String(small.mapWidth)} → ${String(big.mapWidth)}`);
+      assert("map-size-height-stable",
+        small.mapHeight !== null && big.mapHeight !== null && Math.abs(small.mapHeight - big.mapHeight) <= 1,
+        `mapHeight ${String(small.mapHeight)} → ${String(big.mapHeight)}`);
+      assert("map-size-map-not-shrunk", big.mapHeight !== null && small.mapHeight !== null
+        && big.mapHeight >= small.mapHeight - 1, `mapHeight ${String(small.mapHeight)} → ${String(big.mapHeight)}`);
+      // Список событий виден всегда (0.3.4, п. 3.1): при 4 и 60 событиях
+      // заголовок и не меньше трёх строк целиком в окне, карта целиком в окне
+      // и не перекрывает список; карта не искажена. Пока места хватает, размер
+      // карты не зависит от числа событий; при нехватке карта уступает после
+      // минимума списка (flex-shrink SVG), поэтому обе высоты совпадают.
+      const both = [["4", small], ["60", big]];
+      assert("list-visible-min",
+        both.every(([, state]) => state.headingVisible === true && state.visibleRows >= 3),
+        `4: heading=${String(small.headingVisible)} rows=${String(small.visibleRows)}; 60: heading=${String(big.headingVisible)} rows=${String(big.visibleRows)}`);
+      assert("list-fits-viewport",
+        both.every(([, state]) => state.eventsRowsHeight !== null && state.rowHeight !== null
+          && state.eventsRowsHeight >= state.rowHeight * 3 - 1),
+        `4: rowsH=${String(small.eventsRowsHeight)} rowH=${String(small.rowHeight)}; 60: rowsH=${String(big.eventsRowsHeight)} rowH=${String(big.rowHeight)}`);
+      assert("map-inside-viewport", both.every(([, state]) => state.mapInsideViewport === true),
+        `4=${String(small.mapInsideViewport)} 60=${String(big.mapInsideViewport)}`);
+      assert("map-clear-of-list", both.every(([, state]) => state.mapOverlapsEvents === false),
+        `4=${String(small.mapOverlapsEvents)} 60=${String(big.mapOverlapsEvents)}`);
+      assert("map-not-distorted", both.every(([, state]) => state.stationRound === true),
+        `4=${String(small.stationRound)} 60=${String(big.stationRound)}`);
+      const scrollBox = doc().querySelector(".events-rows");
+      scrollBox.scrollTop = 160;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const scrolled = boardState();
+      assert("list-really-scrolls",
+        big.eventsScrollable === true && scrolled.eventsScrollTop > 0
+          && scrolled.mapWidth !== null && big.mapWidth !== null
+          && scrolled.mapHeight !== null && big.mapHeight !== null
+          && Math.abs(scrolled.mapWidth - big.mapWidth) <= 1 && Math.abs(scrolled.mapHeight - big.mapHeight) <= 1,
+        `scrollable=${String(big.eventsScrollable)} scrollTop=${String(scrolled.eventsScrollTop)} map=${String(big.mapWidth)}x${String(big.mapHeight)} → ${String(scrolled.mapWidth)}x${String(scrolled.mapHeight)}`);
+      assert("window-not-scrollable", big.documentScrollable === false && big.scrollY === 0,
+        `documentScrollable=${String(big.documentScrollable)} scrollY=${String(big.scrollY)}`);
+      // Подпись под картой (.board-top) — не карта: измеряется её собственная
+      // высота и flex-shrink; SVG — прямой ребёнок .board (п. 3.6).
+      assert("topology-note-height-stable",
+        small.boardTopHeight !== null && big.boardTopHeight !== null
+        && Math.abs(small.boardTopHeight - big.boardTopHeight) <= 1,
+        `topology-note ${String(small.boardTopHeight)} → ${String(big.boardTopHeight)}`);
+      assert("map-size-svg-no-shrink",
+        big.mapWidth !== null && big.mapHeight !== null && big.mapHeight > 0
+        && Math.abs((big.mapHeight / big.mapWidth) - (small.mapHeight / small.mapWidth)) < 0.01,
+        `пропорция ${String(small.mapHeight)}/${String(small.mapWidth)} → ${String(big.mapHeight)}/${String(big.mapWidth)}`);
+      assert("topology-note-no-shrink", big.boardTopFlexShrink === "0",
+        `topology-note flex-shrink=${String(big.boardTopFlexShrink)}`);
+      assert("map-size-map-reads-viewbox", big.mapHeight !== null && big.mapSvgHeightCss !== null
+        && Math.abs(big.mapHeight - parseFloat(big.mapSvgHeightCss)) <= 1,
+        `rect=${String(big.mapHeight)} css=${String(big.mapSvgHeightCss)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
     await finish("FAIL", "unhandled case");
   }
 
@@ -1005,13 +1966,37 @@ function host() {
   );
 }
 
+// - slow=1 — сжатие длинных таймеров (RPC_TIMEOUT_MS 45 с → 300 мс) до старта.
+//   setInterval сжимается тоже (интервал опроса 2 с → 200 мс): иначе за 300 мс
+//   тайм-аута ни один тик опроса не попал бы на зависший запрос, и сценарий
+//   rpc-no-response-poll не проверял бы сброс pendingRefresh.
+const SLOW_TIMER_STUB = `<script>(function(){var s=window.setTimeout,i=window.setInterval;window.setTimeout=function(f,m){if(typeof m==='number'&&m>=10000)m=300;return s.call(window,f,m);};window.setInterval=function(f,m){if(typeof m==='number'&&m>=1000)m=200;return i.call(window,f,m);};})();</script>`;
+
+// Серверная декорация отдаваемой панели (только QA-стенд, не продукт):
+//  - motionattr=always|reduce — как вставка атрибута сервером до старта приложения;
+//  - slow=1 — сжатие длинных таймеров (RPC_TIMEOUT_MS 45 с → 300 мс) до старта.
+const decoratePanel = (html, { motionAttr, slow }) => {
+  let out = html;
+  if (motionAttr === "always" || motionAttr === "reduce") {
+    out = out.replace("<html", `<html data-lot-map-motion="${motionAttr}"`);
+  }
+  if (slow) out = out.replace("<script>", `${SLOW_TIMER_STUB}<script>`);
+  return out;
+};
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   const path = url.pathname;
   response.setHeader("Cache-Control", "no-store");
   if (request.method === "GET" && (path === "/" || path === "/panel.html" || path === "/host.js")) {
     response.setHeader("Content-Type", path === "/host.js" ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8");
-    response.end(path === "/host.js" ? `(${host.toString()})();` : path === "/panel.html" ? panel : page);
+    if (path === "/panel.html") {
+      const motionAttr = url.searchParams.get("motionattr");
+      const slow = url.searchParams.get("slow") === "1";
+      response.end(decoratePanel(panel.toString("utf8"), { motionAttr, slow }));
+      return;
+    }
+    response.end(path === "/host.js" ? `(${host.toString()})();` : page);
     return;
   }
   if (request.method === "POST" && path === "/trace" && request.headers.origin === `http://127.0.0.1:${server.address().port}`) {

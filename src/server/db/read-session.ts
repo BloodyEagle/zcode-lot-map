@@ -55,6 +55,15 @@ export type WindowPart = {
   readonly stateStart: string | number | null;
   readonly stateEnd: string | number | null;
   readonly childSessionId: string | null;
+  /**
+   * Безопасные скаляры state.input (0.3.4): только description, путь к файлу,
+   * host URL и имя skill. Команды, шаблоны, запросы, промпты, содержимое и
+   * output не читаются вовсе.
+   */
+  readonly inputDescription: string | null;
+  readonly inputFilePath: string | null;
+  readonly inputUrl: string | null;
+  readonly inputSkill: string | null;
 };
 
 export type ToolUsageRow = {
@@ -70,12 +79,16 @@ export type ToolUsageRow = {
 
 export type RingCandidate = {
   readonly inputTokens: number | null;
+  /** model_id той же строки — только для подписи центра и окна контекста. */
+  readonly modelId: string | null;
 };
 
 /** Последняя незавершённая строка model_usage сессии (признак запроса в полёте). */
 export type OpenModelUsage = {
   readonly status: string | null;
   readonly startedAt: number | null;
+  /** model_id открытой строки: приоритетный источник имени работающей модели. */
+  readonly modelId: string | null;
 };
 
 export type ChildSessionRow = {
@@ -115,6 +128,21 @@ function columnExprs(optional: SchemaProjection["optional"]): [string, string] {
     optional["session.time_deleted"] ? "time_deleted" : "NULL",
     optional["session.last_outcome"] ? "last_outcome" : "NULL",
   ];
+}
+
+/**
+ * Точечная принадлежность (0.3.4): найдена ли сессия в этой БД. Только чтение,
+ * одна строка; ошибка SQLite транслируется в деградацию. Отличается от чтения
+ * окна тем, что не читает сообщения, части и вызовы: нужно лишь доказательство
+ * для авто-выбора кандиата.
+ */
+export function sessionExists(db: import("node:sqlite").DatabaseSync, sessionId: string): boolean {
+  try {
+    const row = db.prepare("SELECT 1 FROM session WHERE id = ? LIMIT 1").get(sessionId);
+    return row !== undefined;
+  } catch (error) {
+    throw toDbAccessError(error);
+  }
 }
 
 /**
@@ -189,7 +217,11 @@ export function readSessionData(
                   CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.state.status') END AS state_status,
                   CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.state.time.start') END AS state_start,
                   CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.state.time.end') END AS state_end,
-                  CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.metadata.childSessionId') END AS child_session_id
+                  CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.metadata.childSessionId') END AS child_session_id,
+                  CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.state.input.description') END AS input_description,
+                  CASE WHEN json_valid(data) = 1 THEN COALESCE(json_extract(data, '$.state.input.file_path'), json_extract(data, '$.state.input.path'), json_extract(data, '$.state.input.filePath')) END AS input_file_path,
+                  CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.state.input.url') END AS input_url,
+                  CASE WHEN json_valid(data) = 1 AND json_extract(data, '$.tool') = 'Skill' THEN COALESCE(json_extract(data, '$.state.input.skill'), json_extract(data, '$.state.input.name')) END AS input_skill
            FROM part WHERE session_id = ? AND message_id IN (${placeholders})
            ORDER BY message_id, sequence LIMIT ?`,
         )
@@ -208,6 +240,10 @@ export function readSessionData(
           stateStart: (row["state_start"] as string | number | null) ?? null,
           stateEnd: (row["state_end"] as string | number | null) ?? null,
           childSessionId: asString(row["child_session_id"]),
+          inputDescription: asString(row["input_description"]),
+          inputFilePath: asString(row["input_file_path"]),
+          inputUrl: asString(row["input_url"]),
+          inputSkill: asString(row["input_skill"]),
         });
       }
     }
@@ -241,19 +277,24 @@ export function readSessionData(
     }));
 
     // 5. Кольцо — необязательное: последний завершённый основной запрос.
-    //    Читается только input_tokens; provider/model/mode не нужны и не читаются.
+    //    Читаются input_tokens и model_id (только для подписи центра и окна
+    //    контекста); provider_id/mode не читаются.
     let ringCandidate: RingCandidate | null = null;
     if (optional["model_usage.session_id"]) {
+      const modelExpr = optional["model_usage.model_id"] ? "model_id" : "NULL";
       const ringRow = db
         .prepare(
-          `SELECT input_tokens
+          `SELECT input_tokens, ${modelExpr} AS model_id
            FROM model_usage
            WHERE session_id = ? AND query_source = 'main_turn' AND status = 'completed'
            ORDER BY started_at DESC LIMIT 1`,
         )
         .get(sessionId) as Row | undefined;
       if (ringRow) {
-        ringCandidate = { inputTokens: asNumber(ringRow["input_tokens"]) };
+        ringCandidate = {
+          inputTokens: asNumber(ringRow["input_tokens"]),
+          modelId: asString(ringRow["model_id"]),
+        };
       }
     }
 
@@ -267,9 +308,10 @@ export function readSessionData(
       optional["model_usage.started_at"] &&
       optional["model_usage.completed_at"]
     ) {
+      const modelExpr = optional["model_usage.model_id"] ? "model_id" : "NULL";
       const openRow = db
         .prepare(
-          `SELECT status, started_at
+          `SELECT status, started_at, ${modelExpr} AS model_id
            FROM model_usage
            WHERE session_id = ? AND completed_at IS NULL
            ORDER BY started_at DESC LIMIT 1`,
@@ -279,6 +321,7 @@ export function readSessionData(
         openModelUsage = {
           status: asString(openRow["status"]),
           startedAt: asNumber(openRow["started_at"]),
+          modelId: asString(openRow["model_id"]),
         };
       }
     }
@@ -296,31 +339,43 @@ export function readSessionData(
       assistantUpdatedAt = newest;
     }
 
-    // 7. Дети — только по проверенной связи: metadata.childSessionId из частей
-    //    окна + parent_id этой сессии в строках session (план §6). Глубина 1.
-    const children: ChildSessionRow[] = [];
-    const childIds = [...new Set(parts.map((part) => part.childSessionId).filter((id) => id !== null))].slice(
-      0,
-      limits.childLimit,
-    );
+    // 7. Дети — по parent_id (0.3.4): строки session с parent_id этой сессии и
+    //    task_type 'subagent_child'. Точная связь metadata.childSessionId из частей
+    //    окна только дополняет тот же список; дедупликация по id. Глубина 1.
+    const childById = new Map<string, ChildSessionRow>();
+    const pushChild = (row: Row): void => {
+      const id = String(row["id"] ?? "");
+      if (id.length === 0 || childById.has(id)) return;
+      childById.set(id, {
+        id,
+        taskType: asString(row["task_type"]),
+        lastOutcome: asString(row["last_outcome"]),
+        timeCreated: asNumber(row["time_created"]),
+        timeUpdated: asNumber(row["time_updated"]),
+      });
+    };
+    const childRows = db
+      .prepare(
+        `SELECT id, task_type, ${outcomeExpr} AS last_outcome, time_created, time_updated
+         FROM session WHERE parent_id = ? AND task_type = 'subagent_child'${deletedFilter}
+         ORDER BY time_created DESC LIMIT ?`,
+      )
+      .all(sessionId, limits.childLimit) as Row[];
+    for (const row of childRows) pushChild(row);
+    const childIds = [...new Set(parts.map((part) => part.childSessionId).filter((id) => id !== null))];
     if (childIds.length > 0) {
       const placeholders = childIds.map(() => "?").join(",");
-      const childRows = db
+      const linkedRows = db
         .prepare(
           `SELECT id, task_type, ${outcomeExpr} AS last_outcome, time_created, time_updated
            FROM session WHERE parent_id = ? AND id IN (${placeholders})${deletedFilter}`,
         )
         .all(sessionId, ...childIds) as Row[];
-      for (const row of childRows) {
-        children.push({
-          id: String(row["id"] ?? ""),
-          taskType: asString(row["task_type"]),
-          lastOutcome: asString(row["last_outcome"]),
-          timeCreated: asNumber(row["time_created"]),
-          timeUpdated: asNumber(row["time_updated"]),
-        });
-      }
+      for (const row of linkedRows) pushChild(row);
     }
+    const children = [...childById.values()]
+      .sort((a, b) => (b.timeCreated ?? 0) - (a.timeCreated ?? 0))
+      .slice(0, limits.childLimit);
 
     db.exec("COMMIT");
     return {

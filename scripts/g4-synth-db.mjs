@@ -439,6 +439,125 @@ addToolUsage(db1, { id: "tu-l5-own", sessionId: F5, callId: "call-l5-own", tool:
 // Синтетический ход, который живой writer добавит в A во время проверки.
 const LIVE_MARKER_MSG = "msg-a-live-marker";
 
+// --- 0.3.4: эвристика «модель между шагами» (MODEL_GAP_WINDOW_MS = 5 минут) ---
+// Часы — те же NOW. Каждая сессия изолирует одно правило: R1/R2, подавление,
+// существующий признак, новый шаг, окно/усечение. Все времена — целые мс.
+const G1 = "sess-g4-GAP-r1-fresh";
+const G1S = "sess-g4-GAP-r1-synthetic";
+const G1O = "sess-g4-GAP-r1-old";
+const G1F = "sess-g4-GAP-r1-future";
+const G2T = "sess-g4-GAP-r2-tool";
+const G2C = "sess-g4-GAP-r2-child";
+const G2E = "sess-g4-GAP-r2-noend";
+const G2U = "sess-g4-GAP-r2-unknown";
+const G2D = "sess-g4-GAP-r2-denied";
+const G2X = "sess-g4-GAP-r2-error";
+const G2W = "sess-g4-GAP-r2-outside";
+const G3R = "sess-g4-GAP-suppress-tool";
+const G3C = "sess-g4-GAP-suppress-child";
+const G3Q = "sess-g4-GAP-suppress-ask";
+const G3Q2 = "sess-g4-GAP-r1-after-ask";
+const G4N = "sess-g4-GAP-new-step";
+const G5 = "sess-g4-GAP-window";
+const GCS = "sess-g4-GAP-child-done";
+const GCSU = "sess-g4-GAP-child-open";
+for (const [id, title] of [
+  [G1, "synth-gap-r1"], [G1S, "synth-gap-r1-synthetic"], [G1O, "synth-gap-r1-old"],
+  [G1F, "synth-gap-r1-future"], [G2T, "synth-gap-r2-tool"], [G2C, "synth-gap-r2-child"],
+  [G2E, "synth-gap-r2-noend"], [G2U, "synth-gap-r2-unknown"], [G2D, "synth-gap-r2-denied"],
+  [G2X, "synth-gap-r2-error"], [G2W, "synth-gap-r2-outside"], [G3R, "synth-gap-suppress-tool"],
+  [G3C, "synth-gap-suppress-child"], [G3Q, "synth-gap-suppress-ask"], [G3Q2, "synth-gap-r1-after-ask"],
+  [G4N, "synth-gap-new-step"], [G5, "synth-gap-window"],
+]) {
+  addSession(db1, { id, taskType: "interactive", directory: DIR_ONE, title, created: NOW - 3_600_000, updated: NOW });
+}
+
+// R1: свежее несинтетическое сообщение новее последнего assistant-сообщения.
+addMessage(db1, { id: "msg-g1-u", sessionId: G1, sequence: 1, role: "user", time: NOW - 60_000 });
+addMessage(db1, { id: "msg-g1-a", sessionId: G1, sequence: 2, role: "assistant", time: NOW - 120_000 });
+// R1-контроль: свежее сообщение синтетическое.
+addMessage(db1, { id: "msg-g1s-u", sessionId: G1S, sequence: 1, role: "user", time: NOW - 400_000 });
+addMessage(db1, { id: "msg-g1s-a", sessionId: G1S, sequence: 2, role: "assistant", time: NOW - 500_000 });
+addMessage(db1, { id: "msg-g1s-s", sessionId: G1S, sequence: 3, role: "user", time: NOW - 60_000, synthetic: 1 });
+// R1-контроль: сообщение вне окна 5 минут.
+addMessage(db1, { id: "msg-g1o-u", sessionId: G1O, sequence: 1, role: "user", time: NOW - 700_000 });
+addMessage(db1, { id: "msg-g1o-a", sessionId: G1O, sequence: 2, role: "assistant", time: NOW - 800_000 });
+// R1-контроль: время из будущего пропускается.
+addMessage(db1, { id: "msg-g1f-u", sessionId: G1F, sequence: 1, role: "user", time: NOW + 60_000 });
+addMessage(db1, { id: "msg-g1f-a", sessionId: G1F, sequence: 2, role: "assistant", time: NOW - 120_000 });
+
+// R2: подтверждённый done инструмента после начала последнего assistant-сообщения.
+addMessage(db1, { id: "msg-g2t-u", sessionId: G2T, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-g2t-a", sessionId: G2T, sequence: 2, role: "assistant", time: NOW - 500_000 });
+addToolPart(db1, { id: "prt-g2t", messageId: "msg-g2t-a", sessionId: G2T, sequence: 1, callId: "call-g2t", tool: "Bash", status: "completed", start: NOW - 200_000, end: NOW - 60_000, timeCreated: NOW - 200_000, timeUpdated: NOW - 60_000 });
+addToolUsage(db1, { id: "tu-g2t", sessionId: G2T, callId: "call-g2t", tool: "Bash", status: "completed", started: NOW - 200_000, completed: NOW - 60_000, durationMs: 140_000 });
+// R2: завершившаяся дочерняя сессия (связь — metadata.childSessionId).
+addSession(db1, { id: GCS, taskType: "subagent_child", parentId: G2C, directory: DIR_ONE, title: "synth-gap-child-done", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "completed" });
+addMessage(db1, { id: "msg-g2c-u", sessionId: G2C, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-g2c-a", sessionId: G2C, sequence: 2, role: "assistant", time: NOW - 500_000 });
+addToolPart(db1, { id: "prt-g2c", messageId: "msg-g2c-a", sessionId: G2C, sequence: 1, callId: "call-g2c", tool: "Agent", status: "completed", start: NOW - 320_000, end: NOW - 300_000, childSessionId: GCS, timeCreated: NOW - 320_000, timeUpdated: NOW - 300_000 });
+addToolUsage(db1, { id: "tu-g2c", sessionId: G2C, callId: "call-g2c", tool: "Agent", status: "completed", started: NOW - 320_000, completed: NOW - 300_000, durationMs: 20_000 });
+// R2-контроль: завершение без endedAt.
+addMessage(db1, { id: "msg-g2e-u", sessionId: G2E, sequence: 1, role: "user", time: NOW - 700_000 });
+addMessage(db1, { id: "msg-g2e-a", sessionId: G2E, sequence: 2, role: "assistant", time: NOW - 600_000 });
+addToolPart(db1, { id: "prt-g2e", messageId: "msg-g2e-a", sessionId: G2E, sequence: 1, callId: "call-g2e", tool: "Read", status: "completed", start: NOW - 200_000, timeCreated: NOW - 200_000, timeUpdated: NOW - 200_000 });
+addToolUsage(db1, { id: "tu-g2e", sessionId: G2E, callId: "call-g2e", tool: "Read", status: "completed", started: NOW - 200_000, completed: null, durationMs: null });
+// R2-контроль: unknown, denied, error — не триггеры.
+addMessage(db1, { id: "msg-g2u-u", sessionId: G2U, sequence: 1, role: "user", time: NOW - 700_000 });
+addMessage(db1, { id: "msg-g2u-a", sessionId: G2U, sequence: 2, role: "assistant", time: NOW - 600_000 });
+addToolUsage(db1, { id: "tu-g2u", sessionId: G2U, callId: "call-g2u", tool: "Bash", status: "weird-status", started: NOW - 200_000, completed: NOW - 60_000 });
+addMessage(db1, { id: "msg-g2d-u", sessionId: G2D, sequence: 1, role: "user", time: NOW - 700_000 });
+addMessage(db1, { id: "msg-g2d-a", sessionId: G2D, sequence: 2, role: "assistant", time: NOW - 600_000 });
+addToolUsage(db1, { id: "tu-g2d", sessionId: G2D, callId: "call-g2d", tool: "Write", status: "denied", approval: "denied", started: NOW - 200_000, completed: NOW - 60_000 });
+addMessage(db1, { id: "msg-g2x-u", sessionId: G2X, sequence: 1, role: "user", time: NOW - 700_000 });
+addMessage(db1, { id: "msg-g2x-a", sessionId: G2X, sequence: 2, role: "assistant", time: NOW - 600_000 });
+addToolUsage(db1, { id: "tu-g2x", sessionId: G2X, callId: "call-g2x", tool: "Bash", status: "error", started: NOW - 200_000, completed: NOW - 60_000 });
+// R2-контроль: завершение за пределами окна 5 минут.
+addMessage(db1, { id: "msg-g2w-u", sessionId: G2W, sequence: 1, role: "user", time: NOW - 900_000 });
+addMessage(db1, { id: "msg-g2w-a", sessionId: G2W, sequence: 2, role: "assistant", time: NOW - 800_000 });
+addToolPart(db1, { id: "prt-g2w", messageId: "msg-g2w-a", sessionId: G2W, sequence: 1, callId: "call-g2w", tool: "Bash", status: "completed", start: NOW - 500_000, end: NOW - 400_000, timeCreated: NOW - 500_000, timeUpdated: NOW - 400_000 });
+addToolUsage(db1, { id: "tu-g2w", sessionId: G2W, callId: "call-g2w", tool: "Bash", status: "completed", started: NOW - 500_000, completed: NOW - 400_000, durationMs: 100_000 });
+
+// Подавление: идёт инструмент текущего хода (done-триггер есть).
+addMessage(db1, { id: "msg-g3r-u", sessionId: G3R, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-g3r-a", sessionId: G3R, sequence: 2, role: "assistant", time: NOW - 500_000 });
+addToolPart(db1, { id: "prt-g3r-done", messageId: "msg-g3r-a", sessionId: G3R, sequence: 1, callId: "call-g3r-done", tool: "Bash", status: "completed", start: NOW - 300_000, end: NOW - 120_000, timeCreated: NOW - 300_000, timeUpdated: NOW - 120_000 });
+addToolUsage(db1, { id: "tu-g3r-done", sessionId: G3R, callId: "call-g3r-done", tool: "Bash", status: "completed", started: NOW - 300_000, completed: NOW - 120_000, durationMs: 180_000 });
+addToolPart(db1, { id: "prt-g3r-run", messageId: "msg-g3r-a", sessionId: G3R, sequence: 2, callId: "call-g3r-run", tool: "Read", status: "running", start: NOW - 60_000, timeCreated: NOW - 60_000, timeUpdated: NOW - 60_000 });
+addToolUsage(db1, { id: "tu-g3r-run", sessionId: G3R, callId: "call-g3r-run", tool: "Read", status: "running", started: NOW - 60_000 });
+// Подавление: не завершена дочерняя сессия текущего хода.
+addSession(db1, { id: GCSU, taskType: "subagent_child", parentId: G3C, directory: DIR_ONE, title: "synth-gap-child-open", created: NOW - 300_000, updated: NOW - 100_000, lastOutcome: null });
+addMessage(db1, { id: "msg-g3c-u", sessionId: G3C, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-g3c-a", sessionId: G3C, sequence: 2, role: "assistant", time: NOW - 500_000 });
+addToolPart(db1, { id: "prt-g3c-done", messageId: "msg-g3c-a", sessionId: G3C, sequence: 1, callId: "call-g3c-done", tool: "Bash", status: "completed", start: NOW - 200_000, end: NOW - 120_000, timeCreated: NOW - 200_000, timeUpdated: NOW - 120_000 });
+addToolUsage(db1, { id: "tu-g3c-done", sessionId: G3C, callId: "call-g3c-done", tool: "Bash", status: "completed", started: NOW - 200_000, completed: NOW - 120_000, durationMs: 80_000 });
+addToolPart(db1, { id: "prt-g3c-agent", messageId: "msg-g3c-a", sessionId: G3C, sequence: 2, callId: "call-g3c-agent", tool: "Agent", status: "completed", start: NOW - 320_000, end: NOW - 300_000, childSessionId: GCSU, timeCreated: NOW - 320_000, timeUpdated: NOW - 300_000 });
+addToolUsage(db1, { id: "tu-g3c-agent", sessionId: G3C, callId: "call-g3c-agent", tool: "Agent", status: "completed", started: NOW - 320_000, completed: NOW - 300_000, durationMs: 20_000 });
+// Подавление: ожидает ответа более поздний AskUserQuestion (R1-триггер есть).
+addMessage(db1, { id: "msg-g3q-u", sessionId: G3Q, sequence: 1, role: "user", time: NOW - 200_000 });
+addMessage(db1, { id: "msg-g3q-a", sessionId: G3Q, sequence: 2, role: "assistant", time: NOW - 800_000 });
+addToolPart(db1, { id: "prt-g3q", messageId: "msg-g3q-a", sessionId: G3Q, sequence: 1, callId: "call-g3q", tool: "AskUserQuestion", status: "running", start: NOW - 60_000, timeCreated: NOW - 60_000, timeUpdated: NOW - 60_000 });
+addToolUsage(db1, { id: "tu-g3q", sessionId: G3Q, callId: "call-g3q", tool: "AskUserQuestion", status: "running", started: NOW - 60_000 });
+// Сообщение пользователя после вопроса запускает R1.
+addMessage(db1, { id: "msg-g3q2-u", sessionId: G3Q2, sequence: 1, role: "user", time: NOW - 700_000 });
+addMessage(db1, { id: "msg-g3q2-a", sessionId: G3Q2, sequence: 2, role: "assistant", time: NOW - 800_000 });
+addToolPart(db1, { id: "prt-g3q2", messageId: "msg-g3q2-a", sessionId: G3Q2, sequence: 1, callId: "call-g3q2", tool: "AskUserQuestion", status: "running", start: NOW - 400_000, timeCreated: NOW - 400_000, timeUpdated: NOW - 400_000 });
+addToolUsage(db1, { id: "tu-g3q2", sessionId: G3Q2, callId: "call-g3q2", tool: "AskUserQuestion", status: "running", started: NOW - 400_000 });
+addMessage(db1, { id: "msg-g3q2-u2", sessionId: G3Q2, sequence: 3, role: "user", time: NOW - 60_000 });
+// Новый шаг модели после триггера снимает заполнитель прежнего хода.
+addMessage(db1, { id: "msg-g4n-u", sessionId: G4N, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-g4n-a1", sessionId: G4N, sequence: 2, role: "assistant", time: NOW - 500_000 });
+addMessage(db1, { id: "msg-g4n-a2", sessionId: G4N, sequence: 3, role: "assistant", time: NOW - 60_000 });
+addToolPart(db1, { id: "prt-g4n", messageId: "msg-g4n-a1", sessionId: G4N, sequence: 1, callId: "call-g4n", tool: "Bash", status: "completed", start: NOW - 450_000, end: NOW - 400_000, timeCreated: NOW - 450_000, timeUpdated: NOW - 400_000 });
+addToolUsage(db1, { id: "tu-g4n", sessionId: G4N, callId: "call-g4n", tool: "Bash", status: "completed", started: NOW - 450_000, completed: NOW - 400_000, durationMs: 50_000 });
+// Окно/усечение: 201 сообщение пользователя + заполнитель; лимит 200 событий.
+for (let index = 0; index <= 200; index += 1) {
+  addMessage(db1, {
+    id: `msg-g5-${String(index)}`, sessionId: G5, sequence: index, role: "user",
+    time: index === 200 ? NOW - 60_000 : NOW - 5_000_000 + index * 10_000,
+  });
+}
+
 // Чаты wire-харнесса G2 (G6): у сервера этапа 3+ после успешной привязки
 // работает гейт профиля, поэтому позитивные случаи харнесса читают БД.
 // HA — ровно 4 события (ожидание c-both-equal), HB — партнёр чередования.
@@ -453,6 +572,152 @@ addToolPart(db1, { id: "prt-ha-read", messageId: "msg-ha2", sessionId: HA, seque
 addToolUsage(db1, { id: "tu-ha-read", sessionId: HA, callId: "call-ha-read", tool: "Read", status: "completed", started: t(604), completed: t(605), durationMs: 1000 });
 addMessage(db1, { id: "msg-hb1", sessionId: HB, sequence: 1, role: "user", time: t(631) });
 addMessage(db1, { id: "msg-hb2", sessionId: HB, sequence: 2, role: "assistant", time: t(632) });
+
+// --- 0.3.4: подпись действия (detail) и имя модели (modelName) ---
+// Безопасные поля state.input + канарки в запрещённых (command/query/pattern/
+// prompt/content/output): последние не должны попасть в DTO и DOM.
+const DT = "sess-g4-DETAIL-synth";
+const FB = "sess-g4-FALLBACK-model-synth";
+addSession(db1, { id: DT, taskType: "interactive", directory: DIR_ONE, title: "synth-detail", created: t(800), updated: t(900) });
+addSession(db1, { id: FB, taskType: "interactive", directory: DIR_ONE, title: "synth-fallback", created: t(950), updated: t(1000) });
+addMessage(db1, { id: "msg-dt-1", sessionId: DT, sequence: 1, role: "user", time: t(801), text: CANARIES.prompt });
+addMessage(db1, { id: "msg-dt-2", sessionId: DT, sequence: 2, role: "assistant", time: t(802) });
+addMessage(db1, { id: "msg-fb-1", sessionId: FB, sequence: 1, role: "user", time: t(951) });
+addMessage(db1, { id: "msg-fb-2", sessionId: FB, sequence: 2, role: "assistant", time: t(952) });
+
+const DETAIL_CASES = [
+  { slug: "bash", tool: "Bash", input: { description: "Run the whole test suite", command: CANARIES.prompt } },
+  { slug: "read", tool: "Read", input: { file_path: "C:\\Users\\camera\\proj\\tests\\session.test.ts" } },
+  { slug: "write", tool: "Write", input: { file_path: "src/index.ts", content: CANARIES.toolOutput } },
+  { slug: "edit", tool: "Edit", input: { path: "docs/readme.md", old_string: CANARIES.prompt, new_string: CANARIES.prompt } },
+  { slug: "fetch", tool: "WebFetch", input: { url: "https://example.com/docs?x=1" } },
+  { slug: "agent", tool: "Agent", input: { description: "Review the diff", prompt: CANARIES.prompt } },
+  { slug: "skill", tool: "Skill", input: { skill: "teach", name: "other-name" } },
+  { slug: "grep", tool: "Grep", input: { pattern: CANARIES.prompt, path: "src" } },
+  { slug: "websearch", tool: "WebSearch", input: { query: CANARIES.prompt } },
+  // Длинное описание с управляющими символами и переносами: чистится и режется
+  // до 120 символов с «…» на конце.
+  { slug: "bashlong", tool: "Bash", input: { description: "Run\u0007 tests\n\nnow " + "run the whole test suite again and again ".repeat(8), command: CANARIES.prompt } },
+];
+DETAIL_CASES.forEach(({ slug, tool, input }, index) => {
+  const callId = `call-dt-${slug}`;
+  const start = t(810 + index * 2);
+  const end = t(811 + index * 2);
+  addToolPart(db1, {
+    id: `prt-dt-${slug}`, messageId: "msg-dt-2", sessionId: DT, sequence: index + 1,
+    callId, tool, status: "completed", start, end, input, output: CANARIES.toolOutput,
+    timeCreated: start, timeUpdated: end,
+  });
+  addToolUsage(db1, {
+    id: `tu-dt-${slug}`, sessionId: DT, callId, tool, status: "completed",
+    started: start, completed: end, durationMs: 1000,
+  });
+});
+
+// Имя модели: у DT есть открытая строка (приоритет) и завершённый ход; у FB —
+// открытая без model_id, запасное имя берётся из последнего завершённого.
+db1.prepare("INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, mode, status, started_at, completed_at, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+  .run("mu-dt-open", DT, "turn-dt-open", "main_turn", "synth-provider", "synth-open-model", "build", "running", t(890), null, null, null);
+db1.prepare("INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, mode, status, started_at, completed_at, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+  .run("mu-dt-done", DT, "turn-dt-done", "main_turn", "synth-provider", "synth-fallback-model", "build", "completed", t(880), t(885), 5000, 20);
+db1.prepare("INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, mode, status, started_at, completed_at, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+  .run("mu-fb-open", FB, "turn-fb-open", "main_turn", "synth-provider", null, "build", "running", t(990), null, null, null);
+db1.prepare("INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, mode, status, started_at, completed_at, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+  .run("mu-fb-done", FB, "turn-fb-done", "main_turn", "synth-provider", "provider/synth-fb-model-20261203", "build", "completed", t(980), t(985), 7000, 30);
+
+// --- 0.3.4: дочерние сессии по parent_id (кандидат -a6, план §3.1) ---
+// Часы — те же NOW. Родитель AG и набор детей: свежий незавершённый (running),
+// незавершённый старше окна (unknown), завершённый (done), время из будущего
+// (unknown), удалённый, чужой родитель, форк, ребёнок с точной связью через две
+// части. Плюс станции, лимит childLimit, окно 200 событий и заполнитель.
+const AG = "sess-g4-AGENTS-parent";
+const AG_IDLE = "sess-g4-AGENTS-idle";
+const AG_THREE = "sess-g4-AGENTS-three";
+const AG_LIMIT = "sess-g4-AGENTS-limit";
+const AG_WIN = "sess-g4-AGENTS-window";
+const AG_GAP_OPEN = "sess-g4-AGENTS-gap-open";
+const AG_GAP_DONE = "sess-g4-AGENTS-gap-done";
+const AG_RUN = "sess-g4-AGENTS-child-run";
+const AG_OLD = "sess-g4-AGENTS-child-old";
+const AG_DONE = "sess-g4-AGENTS-child-done";
+const AG_FUT = "sess-g4-AGENTS-child-future";
+const AG_DEL = "sess-g4-AGENTS-child-deleted";
+const AG_LINK = "sess-g4-AGENTS-child-link";
+const AG_FORK = "sess-g4-AGENTS-fork";
+const AG_OTHER = "sess-g4-AGENTS-child-other-parent";
+const AG_STRANGER = "sess-g4-AGENTS-stranger";
+const AG_GAP_OPEN_C = "sess-g4-AGENTS-gap-child-open";
+const AG_GAP_DONE_C = "sess-g4-AGENTS-gap-child-done";
+
+addSession(db1, { id: AG, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-parent", created: NOW - 3_600_000, updated: NOW });
+addMessage(db1, { id: "msg-ag-u", sessionId: AG, sequence: 1, role: "user", time: NOW - 60_000 });
+addMessage(db1, { id: "msg-ag-a", sessionId: AG, sequence: 2, role: "assistant", time: NOW - 120_000 });
+
+// Свежий незавершённый — running. Канарейка в title: в DTO не выходит.
+addSession(db1, { id: AG_RUN, taskType: "subagent_child", parentId: AG, directory: DIR_ONE, title: CANARIES.title, created: NOW - 120_000, updated: NOW - 60_000 });
+// Незавершённый старше окна 30 минут — unknown.
+addSession(db1, { id: AG_OLD, taskType: "subagent_child", parentId: AG, directory: DIR_ONE, title: "synth-agents-child-old", created: NOW - 40 * 60_000, updated: NOW - 31 * 60_000 });
+// Завершённый — done, endedAt = time_updated.
+addSession(db1, { id: AG_DONE, taskType: "subagent_child", parentId: AG, directory: DIR_ONE, title: "synth-agents-child-done", created: NOW - 500_000, updated: NOW - 300_000, lastOutcome: "completed" });
+// Время из будущего свежим не считается — unknown.
+addSession(db1, { id: AG_FUT, taskType: "subagent_child", parentId: AG, directory: DIR_ONE, title: "synth-agents-child-future", created: NOW + 60_000, updated: NOW + 60_000 });
+// Удалённый — не виден.
+db1.prepare("INSERT INTO session (id, project_id, workspace_id, parent_id, directory, title, time_created, time_updated, task_type, time_deleted, last_outcome) VALUES (?,NULL,NULL,?,?,?,?,?,?,?,?)")
+  .run(AG_DEL, AG, DIR_ONE, null, NOW - 100_000, NOW - 90_000, "subagent_child", NOW - 50_000, null);
+// Другой родитель — в снимке AG не виден.
+addSession(db1, { id: AG_OTHER, taskType: "subagent_child", parentId: AG_STRANGER, directory: DIR_ONE, title: "synth-agents-other", created: NOW - 100_000, updated: NOW - 90_000 });
+// Форк (task_type не subagent_child) с parent_id чата — не виден.
+addSession(db1, { id: AG_FORK, taskType: "fork", parentId: AG, directory: DIR_ONE, title: "synth-agents-fork", created: NOW - 100_000, updated: NOW - 90_000 });
+// Ребёнок с точной связью через две части: одно событие. Отдельный родитель —
+// чтобы дубликат ключа в -a5 не ломал снимок основного AG.
+const AG_LINKP = "sess-g4-AGENTS-link";
+addSession(db1, { id: AG_LINKP, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-link", created: NOW - 3_600_000, updated: NOW });
+addMessage(db1, { id: "msg-aglp-a", sessionId: AG_LINKP, sequence: 1, role: "assistant", time: NOW - 250_000 });
+addSession(db1, { id: AG_LINK, taskType: "subagent_child", parentId: AG_LINKP, directory: DIR_ONE, title: "synth-agents-child-link", created: NOW - 200_000, updated: NOW - 150_000, lastOutcome: "completed" });
+addToolPart(db1, { id: "prt-ag-link-1", messageId: "msg-aglp-a", sessionId: AG_LINKP, sequence: 1, callId: "call-ag-link-1", tool: "Agent", status: "completed", start: NOW - 220_000, end: NOW - 200_000, childSessionId: AG_LINK, timeCreated: NOW - 220_000, timeUpdated: NOW - 200_000 });
+addToolPart(db1, { id: "prt-ag-link-2", messageId: "msg-aglp-a", sessionId: AG_LINKP, sequence: 2, callId: "call-ag-link-2", tool: "Agent", status: "completed", start: NOW - 210_000, end: NOW - 205_000, childSessionId: AG_LINK, timeCreated: NOW - 210_000, timeUpdated: NOW - 205_000 });
+
+// Станция idle: только завершённый ребёнок.
+addSession(db1, { id: AG_IDLE, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-idle", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: "sess-g4-AGENTS-idle-child", taskType: "subagent_child", parentId: AG_IDLE, directory: DIR_ONE, title: "synth-agents-idle-child", created: NOW - 400_000, updated: NOW - 350_000, lastOutcome: "completed" });
+
+// Три ребёнка: порядок по времени.
+addSession(db1, { id: AG_THREE, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-three", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: "sess-g4-AGENTS-three-1", taskType: "subagent_child", parentId: AG_THREE, directory: DIR_ONE, title: "synth-agents-three-1", created: NOW - 300_000, updated: NOW - 250_000, lastOutcome: "completed" });
+addSession(db1, { id: "sess-g4-AGENTS-three-2", taskType: "subagent_child", parentId: AG_THREE, directory: DIR_ONE, title: "synth-agents-three-2", created: NOW - 200_000, updated: NOW - 190_000, lastOutcome: "completed" });
+addSession(db1, { id: "sess-g4-AGENTS-three-3", taskType: "subagent_child", parentId: AG_THREE, directory: DIR_ONE, title: "synth-agents-three-3", created: NOW - 100_000, updated: NOW - 90_000 });
+
+// Больше детей, чем childLimit (50): в снимке не больше лимита.
+addSession(db1, { id: AG_LIMIT, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-limit", created: NOW - 3_600_000, updated: NOW });
+for (let index = 0; index < 55; index += 1) {
+  addSession(db1, {
+    id: `sess-g4-AGENTS-lim-${String(index).padStart(2, "0")}`,
+    taskType: "subagent_child", parentId: AG_LIMIT, directory: DIR_ONE,
+    title: `synth-agents-lim-${index}`, created: NOW - (index + 1) * 10_000, updated: NOW - (index + 1) * 10_000,
+  });
+}
+
+// 201 сообщение пользователя + два ребёнка: окно 200 событий, усечение с детьми.
+addSession(db1, { id: AG_WIN, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-window", created: NOW - 5_000_000, updated: NOW });
+for (let index = 0; index <= 200; index += 1) {
+  addMessage(db1, {
+    id: `msg-agwin-${String(index)}`, sessionId: AG_WIN, sequence: index, role: "user",
+    time: index === 200 ? NOW - 60_000 : NOW - 5_000_000 + index * 10_000,
+  });
+}
+addSession(db1, { id: "sess-g4-AGENTS-win-1", taskType: "subagent_child", parentId: AG_WIN, directory: DIR_ONE, title: "synth-agents-win-1", created: NOW - 100_000, updated: NOW - 95_000 });
+addSession(db1, { id: "sess-g4-AGENTS-win-2", taskType: "subagent_child", parentId: AG_WIN, directory: DIR_ONE, title: "synth-agents-win-2", created: NOW - 90_000, updated: NOW - 85_000 });
+
+// Заполнитель «модель думает»: незавершённый ребёнок текущего хода без связи через часть.
+addSession(db1, { id: AG_GAP_OPEN, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-gap-open", created: NOW - 3_600_000, updated: NOW });
+addMessage(db1, { id: "msg-aggo-u", sessionId: AG_GAP_OPEN, sequence: 1, role: "user", time: NOW - 60_000 });
+addMessage(db1, { id: "msg-aggo-a", sessionId: AG_GAP_OPEN, sequence: 2, role: "assistant", time: NOW - 120_000 });
+addSession(db1, { id: AG_GAP_OPEN_C, taskType: "subagent_child", parentId: AG_GAP_OPEN, directory: DIR_ONE, title: "synth-agents-gap-child-open", created: NOW - 30_000, updated: NOW - 20_000 });
+// Завершённый ребёнок текущего хода без связи через часть — триггер R2.
+addSession(db1, { id: AG_GAP_DONE, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-gap-done", created: NOW - 3_600_000, updated: NOW });
+addMessage(db1, { id: "msg-aggd-u", sessionId: AG_GAP_DONE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-aggd-a", sessionId: AG_GAP_DONE, sequence: 2, role: "assistant", time: NOW - 500_000 });
+addSession(db1, { id: AG_GAP_DONE_C, taskType: "subagent_child", parentId: AG_GAP_DONE, directory: DIR_ONE, title: "synth-agents-gap-child-done", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "completed" });
 
 db1.close();
 
@@ -574,6 +839,8 @@ const CANARY_TARGETS = [
   { canary: CANARIES.mcpName, db: "profile1", sql: "SELECT count(*) AS n FROM part WHERE id = ? AND json_extract(data, '$.tool') = ?", params: ["prt-a-zorg", CANARIES.mcpName] },
   { canary: CANARIES.sessionUuid, db: "profile1", sql: "SELECT count(*) AS n FROM part WHERE id = ? AND json_extract(data, '$.metadata.childSessionId') = ?", params: ["prt-a-agent-bad", CANARIES.sessionUuid] },
   { canary: CANARIES.directory, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND directory = ?", params: [E, CANARIES.directory] },
+  // Канарейка в title дочерней сессии: метка реально в БД, но в DTO не выходит.
+  { canary: CANARIES.title, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND title = ?", params: [AG_RUN, CANARIES.title] },
 ];
 
 const manifest = {
@@ -584,8 +851,14 @@ const manifest = {
   sessions: {
     A, B, C, E, F, CS, D,
     M,
+    DT, FB,
     HA, HB,
     F1, F2, F3, F4, F5,
+    G1, G1S, G1O, G1F, G2T, G2C, G2E, G2U, G2D, G2X, G2W,
+    G3R, G3C, G3Q, G3Q2, G4N, G5,
+    AG, AG_IDLE, AG_THREE, AG_LIMIT, AG_WIN, AG_GAP_OPEN, AG_GAP_DONE, AG_LINKP,
+    AG_RUN, AG_OLD, AG_DONE, AG_FUT, AG_DEL, AG_LINK, AG_FORK, AG_OTHER,
+    AG_GAP_OPEN_C, AG_GAP_DONE_C,
     busy: "sess-g4-BUSY",
     wal: "sess-g4-WAL",
   },
