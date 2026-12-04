@@ -1,110 +1,111 @@
+English | [Русский](README.ru.md)
+
 # zcode-lot-map
 
-Порт lot-map на ZCode Desktop как MCP App: панель метаданных одного чата рядом
-с чатом, без обращений к модели. 
-Политики: ZCode Desktop panel only, без терминального рендера и LLM/token-накладки.
+A port of lot-map to ZCode Desktop as an MCP App: a metadata panel for one chat
+next to the chat itself, with no calls to the model.
+Policies: ZCode Desktop panel only, no terminal renderer and no LLM/token overhead.
 
 <p align="center">
-  <img src="docs/Screen.jpg" alt="Панель lot-map 0.3.4 в тёмной теме: карта станций и лента событий" width="405">
+  <img src="docs/Screen.jpg" alt="lot-map 0.3.4 panel in dark theme: station map and event feed" width="405">
 </p>
 
-## Откуда это взялось
+## Where this came from
 
-Проект вырос из [alexeyw/lot-map](https://github.com/alexeyw/lot-map) — карты чата для Claude Code (MIT):
-геометрия станций, иконки, дуги-стрелки, кривые маршрута и SMIL-анимации пришли оттуда,
-а мы пересадили их на ZCode Desktop и научили читать его SQLite — только для чтения.
+The project grew out of [alexeyw/lot-map](https://github.com/alexeyw/lot-map) — a chat map for Claude Code (MIT):
+the station geometry, icons, arc arrows, route curves and SMIL animations all come from there,
+and we re-planted them on ZCode Desktop and taught them to read its SQLite — read-only.
 
-Спасибо автору оригинала: если карта вам нравится — во многом это его заслуга.
-Если что-то не так — значит, это уже мы постарались. Мы всё ещё не научили
-карту делать и прказывать все что хотели, но работаем над этим. Уведомление MIT — в `plugins/lot-map/THIRD-PARTY-NOTICES.txt`.
+Thanks to the original author: if you like the map, it is largely their doing.
+If something is off — that part is on us. We still have not taught the map
+to do and show everything we wanted, but we are working on it. The MIT notice is in `plugins/lot-map/THIRD-PARTY-NOTICES.txt`.
 
-## Статус
+## Status
 
-Текущий релиз — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4): паритет отрисовки с оригиналом
-`alexeyw/lot-map` (MIT) — иконки станций, дуги-стрелки, расходящееся кольцо,
-кривые маршрута, бейджи `×N`/ошибок, SMIL-анимации; локальное время в ленте;
-прокрутка только списка событий, карта неподвижна; имя работающей модели в
-центре; окно контекста из реестра моделей ZCode; безопасная подпись действия.
-Также: автодетект `sessionDbPath` (`off`/авто с доказательством), лента
-«новые сверху» с якорем, кольцо «модель думает», переключатель анимаций
-(`motion`), тайм-аут RPC 45 с.
+Current release — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4): rendering parity with the original
+`alexeyw/lot-map` (MIT) — station icons, arc arrows, the diverging ring,
+route curves, `×N`/error badges, SMIL animations; local time in the feed;
+scrolling only in the event list, the map stays put; the running model name in
+the center; the context window from the ZCode model registry; a safe action label.
+Also: `sessionDbPath` autodetect (`off`/auto with evidence), a "newest first"
+feed with an anchor, a "model thinking" ring, an animation toggle
+(`motion`), a 45 s RPC timeout.
 
-Предыдущая версия — [v0.3.3](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.3)
-с архивом `lot-map-0.3.3-windows-x64.zip` и `SHA256SUMS.txt`: компактная
-радиальная карта от 400 px и измеренное кольцо контекста; ранее — [v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2).
-В сайдбаре Desktop панель имеет ширину около 405 px — по умолчанию видна
-компактная радиальная карта «модель в центре» (400–639 px); от 640 px — широкая,
-ниже 400 px — узкая.
+Previous version — [v0.3.3](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.3)
+with the `lot-map-0.3.3-windows-x64.zip` archive and `SHA256SUMS.txt`: a compact
+radial map from 400 px and a measured context ring; earlier — [v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2).
+In the Desktop sidebar the panel is about 405 px wide — by default it shows the
+compact radial "model in the center" map (400–639 px); from 640 px — wide,
+below 400 px — narrow.
 
-### Кольцо контекста — приближение
+### The context ring — an approximation
 
-Числитель — `input_tokens` последнего **завершённого** основного хода.
-Знаменатель берётся автоматически из реестра моделей ZCode
+The numerator is the `input_tokens` of the last **completed** main turn.
+The denominator is taken automatically from the ZCode model registry
 (`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` → `config.modelConfigRules.modelRules[]`,
-последнее совпадение `modelMatch`, только `properties.contextWindow`); личный
-конфиг провайдеров не читается. Настройка `contextWindow` — запасной вариант,
-если модель не найдена в реестре. Кольцо не равно индикатору хоста и
-обновляется только по завершении хода. Без реестра, настройки и завершённого
-хода — «нет данных».
+the last matching `modelMatch`, `properties.contextWindow` only); the personal
+provider config is not read. The `contextWindow` setting is a fallback
+if the model is not found in the registry. The ring is not equal to the host
+indicator and updates only when a turn completes. Without a registry, a setting
+and a completed turn — "no data".
 
-## Структура
+## Structure
 
-| Каталог | Назначение |
+| Directory | Purpose |
 |---|---|
-| `contract.lock.json` | Локфайл интегратора: DTO `BoardSnapshotV1/1`, перечисления, правила, baseline, канарки |
-| `src/contracts/` | Типы DTO + zod-guard (`board-snapshot.ts`), константы RPC (`rpc.ts`) |
-| `fixtures/` | Синтетические фикстуры: `valid/` (канонические снимки), `invalid/` (нарушения контракта с канарками) — см. `fixtures/README.md` |
-| `src/server/` | `transport/server-factory.ts` (регистрации), `main.ts` (stdio-вход), `db/` (read-only SQLite), `board/` (снимок + классификация инструментов) |
-| `src/ui/` | `bootstrap/panel-app.ts` (страница: RPC/жизненный цикл, тема, i18n), `map/board-map.ts` (геометрия и SVG-карта), `panel-template.html` |
-| `plugins/` | Исходные манифесты и место артефактов локальной сборки: `marketplace.json` + `lot-map/.zcode-plugin/plugin.json`. Может содержать старые бандлы, поэтому как источник установки не используется |
+| `contract.lock.json` | Integrator lockfile: DTO `BoardSnapshotV1/1`, enums, rules, baseline, canaries |
+| `src/contracts/` | DTO types + zod guard (`board-snapshot.ts`), RPC constants (`rpc.ts`) |
+| `fixtures/` | Synthetic fixtures: `valid/` (canonical snapshots), `invalid/` (contract violations with canaries) — see `fixtures/README.md` |
+| `src/server/` | `transport/server-factory.ts` (registrations), `main.ts` (stdio input), `db/` (read-only SQLite), `board/` (snapshot + tool classification) |
+| `src/ui/` | `bootstrap/panel-app.ts` (page: RPC/lifecycle, theme, i18n), `map/board-map.ts` (geometry and SVG map), `panel-template.html` |
+| `plugins/` | Source manifests and the place for local build artifacts: `marketplace.json` + `lot-map/.zcode-plugin/plugin.json`. May contain old bundles, so it is not used as an install source |
 | `scripts/` | `build-spike.mjs`, `fetch-runtime.mjs`, `check-package.mjs`, `print-descriptor.mjs`, `leak-guard.mjs` |
-| `docs/g1-manual-checklist.md` | Шаги ручной проверки G1 в Desktop |
+| `docs/g1-manual-checklist.md` | G1 manual verification steps in Desktop |
 
-## Команды
+## Commands
 
 ```sh
 npm install && npm run build && npm run fetch-runtime && npm run check-package
 npm run print-descriptor
 ```
 
-Ручная установка и проверка — `docs/g1-manual-checklist.md`. Не запускать ничего
-из workspace как плагин: установленная копия живёт в кеше ZCode.
+Manual install and verification — `docs/g1-manual-checklist.md`. Do not run
+anything from the workspace as a plugin: the installed copy lives in the ZCode cache.
 
-## Установка
+## Installation
 
-**Требования:** Windows x64 и ZCode Desktop 4.1.2.11125 (проверенный хост).
-Плагин не требует Node и npm — рантайм входит в пакет.
+**Requirements:** Windows x64 and ZCode Desktop 4.1.2.11125 (verified host).
+The plugin needs no Node or npm — the runtime ships in the package.
 
-Готовый пакет публикуется в релизе
-[v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4):
+The ready package is published in the
+[v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4) release:
 
-1. Скачать `lot-map-0.3.4-windows-x64.zip` и `SHA256SUMS.txt` со страницы релиза.
-2. Сверить SHA-256 архива с `SHA256SUMS.txt`.
-3. Распаковать архив в любой постоянный каталог; корень маркетплейса — каталог
-   с `marketplace.json`. После установки каталог-источник не перемещайте и не
-   удаляйте.
-4. Plugin Marketplace → Add → Add plugin marketplace → указать путь к корню →
-   Personal → отметить галочку риска → добавить.
-5. Install/Update для `lot-map`. Если `lot-map` уже установлен другой версии,
-   нажмите Update в списке плагинов, затем переоткройте панель.
-6. Открыть панель при активном сохранённом чате: New tab → View all plugins →
-   Personal → lot-map → Open. Панель открывается только рядом с сохранённым
-   чатом.
+1. Download `lot-map-0.3.4-windows-x64.zip` and `SHA256SUMS.txt` from the release page.
+2. Verify the archive SHA-256 against `SHA256SUMS.txt`.
+3. Unpack the archive into any permanent directory; the marketplace root is the
+   directory with `marketplace.json`. After installation do not move or delete
+   the source directory.
+4. Plugin Marketplace → Add → Add plugin marketplace → specify the path to the root →
+   Personal → tick the risk checkbox → add.
+5. Install/Update for `lot-map`. If `lot-map` is already installed in another version,
+   click Update in the plugin list, then reopen the panel.
+6. Open the panel with an active saved chat: New tab → View all plugins →
+   Personal → lot-map → Open. The panel opens only next to a saved chat.
 
-Настройки плагина:
+Plugin settings:
 
-| Поле | Значения | По умолчанию | Зачем |
+| Field | Values | Default | Why |
 |---|---|---|---|
-| `Session DB path` (`sessionDbPath`) | пусто — авто; `off` — не открывать базу; полный путь к `db.sqlite` | пусто | Авто берёт базу профиля, только если текущий чат в ней найден. Панель на пустом чате данных не покажет — задайте полный путь вручную |
-| `Context window size` (`contextWindow`) | пусто — из реестра моделей; число — запасной вариант | пусто | Окно контекста для кольца. Не число игнорируется |
-| `Animations` (`motion`) | переключатель: включён — полные анимации; выключен — по системе | выключен | На машинах с отключёнными анимациями Windows пульсы и движение не показываются — включите переключатель |
+| `Session DB path` (`sessionDbPath`) | empty — auto; `off` — do not open the database; full path to `db.sqlite` | empty | Auto takes the profile database only if the current chat is found in it. The panel shows no data on an empty chat — set the full path manually |
+| `Context window size` (`contextWindow`) | empty — from the model registry; a number — fallback | empty | Context window for the ring. Non-numeric values are ignored |
+| `Animations` (`motion`) | toggle: on — full animations; off — follow the system | off | On machines with Windows animations disabled, pulses and motion are not shown — turn the toggle on |
 
-Предупреждение: панель, открытая из глобального Marketplace на пустом чате,
-данных не покажет — открывайте её рядом с сохранённым чатом.
+Warning: a panel opened from the global Marketplace on an empty chat will show
+no data — open it next to a saved chat.
 
-Если панель показывает «данные недоступны»: откройте её рядом с сохранённым
-чатом; проверьте `Session DB path`; нажмите «Обновить».
+If the panel shows "data unavailable": open it next to a saved chat; check
+`Session DB path`; click "Refresh".
 
-Локальная сборка — тот же путь для разработчика: источник установки берётся из
-каталога сборки с `marketplace.json` (например `<build-dir>\marketplace`), а не
-исходного `plugins/` и не подпапки `lot-map/`. Порядок сборки — в «Команды».
+Local build — the same path for a developer: the install source comes from the
+build directory with `marketplace.json` (for example `<build-dir>\marketplace`),
+not from the source `plugins/` and not from the `lot-map/` subfolder. Build order — in "Commands".
