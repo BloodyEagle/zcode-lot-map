@@ -4,6 +4,8 @@
 с чатом, без обращений к модели. План — [plan/lot-map-zcode-implementation-plan.md](plan/lot-map-zcode-implementation-plan.md).
 Политики: ZCode Desktop panel only, без терминального рендера и LLM/token-накладки.
 
+<img src="docs/Screen.jpg" alt="Панель lot-map 0.3.4 в тёмной теме: карта станций и лента событий" width="405">
+
 ## Откуда это взялось
 
 Проект вырос из [alexeyw/lot-map](https://github.com/alexeyw/lot-map) — карты чата для Claude Code (MIT):
