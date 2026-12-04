@@ -301,7 +301,7 @@ function host() {
       feedRowStatusClasses: [...node.querySelectorAll(".events .row[data-event-key]")].map(
         (row) => row.querySelector(".row-status")?.className ?? "",
       ),
-      // Узлы станций: классы и подпись состояния (сценарий «Агенты», 0.3.4).
+      // Узлы станций: классы и подпись состояния (сценарий «Субагенты», 0.3.4).
       stationNodes: [...node.querySelectorAll(".map-station")].map((group) => ({
         station: group.dataset.station,
         classes: group.getAttribute("class") ?? "",
@@ -1844,7 +1844,8 @@ function host() {
     }
 
     if (caseName === "agents-running") {
-      // Станция «Агенты» (0.3.4, п. 3.1): снимок с завершёнными Файлы и Shell
+      const AGENTS_LABEL = "Субагенты";
+      // Станция «Субагенты» (0.3.4, п. 3.1): снимок с завершёнными Файлы и Shell
       // и одним идущим субагентом. Лента, узел и строка «Сейчас» — на running.
       const rev = snap({
         epoch: "synthetic-agents-running", revision: 1,
@@ -1858,9 +1859,9 @@ function host() {
       send(first.id, rev);
       const state = await waitFor(
         () => (boardState().ready && boardState().feedKeys.length === 3 ? boardState() : null),
-        "станция Агенты",
+        `станция ${AGENTS_LABEL}`,
       );
-      const agentRow = state.feedRowStations.indexOf("Агенты");
+      const agentRow = state.feedRowStations.indexOf(AGENTS_LABEL);
       assert("agents-feed-row-running",
         agentRow >= 0 && state.feedRowStatusClasses[agentRow].split(/\s+/).includes("st-running"),
         `rows=${JSON.stringify(state.feedRowStations)} classes=${JSON.stringify(state.feedRowStatusClasses)}`);
@@ -1869,12 +1870,12 @@ function host() {
         agentNode !== undefined && agentNode.classes.split(/\s+/).includes("st-running"),
         `classes=${String(agentNode?.classes)}`);
       const agentRowEl = [...doc().querySelectorAll(".events .row[data-event-key]")]
-        .find((row) => row.querySelector(".row-station")?.textContent.trim() === "Агенты");
+        .find((row) => row.querySelector(".row-station")?.textContent.trim() === AGENTS_LABEL);
       const rowStatusText = agentRowEl?.querySelector(".row-status")?.textContent.trim() ?? null;
       assert("agents-status-label-matches",
         agentNode !== undefined && rowStatusText !== null && agentNode.statusText === rowStatusText,
         `узел=${String(agentNode?.statusText)} строка=${String(rowStatusText)}`);
-      assert("agents-now-line", (state.nowLine ?? "").includes("Агенты (1)"),
+      assert("agents-now-line", (state.nowLine ?? "").includes(`${AGENTS_LABEL} (1)`),
         `now=${String(state.nowLine)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
