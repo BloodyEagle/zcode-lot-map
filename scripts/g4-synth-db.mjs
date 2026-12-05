@@ -132,6 +132,42 @@ const BASE = Date.parse("2026-11-28T09:00:00.000Z");
 let clock = BASE;
 const t = (step) => BASE + step * 1000;
 
+/** Схема model_usage — единственный источник правды: порядок и типы колонок.
+ *  Один и тот же список кормит CREATE TABLE, INSERT и частичные схемы. */
+const MODEL_USAGE_COLUMNS = [
+  "id", "session_id", "turn_id", "query_source", "provider_id", "model_id",
+  "mode", "status", "started_at", "completed_at", "input_tokens", "output_tokens",
+];
+const MODEL_USAGE_COLUMN_TYPES = {
+  id: "TEXT PRIMARY KEY",
+  session_id: "TEXT NOT NULL",
+  turn_id: "TEXT",
+  query_source: "TEXT",
+  provider_id: "TEXT",
+  model_id: "TEXT",
+  mode: "TEXT",
+  status: "TEXT",
+  started_at: "INTEGER",
+  completed_at: "INTEGER",
+  input_tokens: "INTEGER",
+  output_tokens: "INTEGER",
+};
+/** Соответствие колонок ключам объекта-строки в insertModelUsage. */
+const MODEL_USAGE_VALUE_KEYS = {
+  id: "id",
+  session_id: "sessionId",
+  turn_id: "turnId",
+  query_source: "querySource",
+  provider_id: "providerId",
+  model_id: "modelId",
+  mode: "mode",
+  status: "status",
+  started_at: "started",
+  completed_at: "completed",
+  input_tokens: "inputTokens",
+  output_tokens: "outputTokens",
+};
+
 /** Схема снимена с реальной БД 4.0.0 (schema v176): только нужные колонки,
  *  полный состав схемы адаптеру не требуется — он проверяет проекцию. */
 const SCHEMA_SQL = `
@@ -188,18 +224,7 @@ CREATE TABLE tool_usage (
 CREATE UNIQUE INDEX tool_usage_session_tool_call_idx ON tool_usage(session_id, tool_call_id);
 CREATE INDEX tool_usage_started_tool_idx ON tool_usage(started_at, tool_name);
 CREATE TABLE model_usage (
-  id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  turn_id TEXT,
-  query_source TEXT,
-  provider_id TEXT,
-  model_id TEXT,
-  mode TEXT,
-  status TEXT,
-  started_at INTEGER,
-  completed_at INTEGER,
-  input_tokens INTEGER,
-  output_tokens INTEGER
+  ${MODEL_USAGE_COLUMNS.map((column) => `${column} ${MODEL_USAGE_COLUMN_TYPES[column]}`).join(",\n  ")}
 );
 CREATE INDEX model_usage_session_turn_idx ON model_usage(session_id, turn_id);
 CREATE INDEX model_usage_query_source_idx ON model_usage(query_source);
@@ -400,10 +425,17 @@ const F3 = "sess-g4-LIVE-f3-stale-flight";
 const F4 = "sess-g4-LIVE-f4-completed";
 const F5 = "sess-g4-LIVE-f5-own-noise";
 
-const insertModelUsage = (db, { id, sessionId, status, started, completed }) =>
+const insertModelUsage = (db, row) => {
+  const values = MODEL_USAGE_COLUMNS.map((column) => {
+    // Исторически строки без явного источника — это main_turn.
+    if (column === "query_source" && row.querySource === undefined) return "main_turn";
+    const key = MODEL_USAGE_VALUE_KEYS[column];
+    return row[key] ?? null;
+  });
   db.prepare(
-    "INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, mode, status, started_at, completed_at, input_tokens, output_tokens) VALUES (?,?,NULL,'main_turn',NULL,NULL,NULL,?,?,?,NULL,NULL)",
-  ).run(id, sessionId, status, started, completed);
+    `INSERT INTO model_usage (${MODEL_USAGE_COLUMNS.join(", ")}) VALUES (${MODEL_USAGE_COLUMNS.map(() => "?").join(", ")})`,
+  ).run(...values);
+};
 
 // F1: запрос в полёте (открытая старая строка не старше 30 минут), сообщение старое.
 addSession(db1, { id: F1, taskType: "interactive", directory: DIR_ONE, title: "synth-live-f1", created: t(3400), updated: NOW });
@@ -719,6 +751,108 @@ addMessage(db1, { id: "msg-aggd-u", sessionId: AG_GAP_DONE, sequence: 1, role: "
 addMessage(db1, { id: "msg-aggd-a", sessionId: AG_GAP_DONE, sequence: 2, role: "assistant", time: NOW - 500_000 });
 addSession(db1, { id: AG_GAP_DONE_C, taskType: "subagent_child", parentId: AG_GAP_DONE, directory: DIR_ONE, title: "synth-agents-gap-child-done", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "completed" });
 
+// --- 1C: терминальные исходы дочерних сессий (interrupted/error) ---
+// Часы — те же NOW. Статусы: interrupted/error → done/error с endedAt = time_updated;
+// NULL свежий/старый/из будущего — прежняя семантика. Отдельные родители, чтобы
+// прежние проверки AG не менялись.
+const AG_STOP = "sess-g4-AGENTS-child-stop";
+const AG_ERR = "sess-g4-AGENTS-child-error";
+const AG_STOP_IDLE = "sess-g4-AGENTS-stop-idle";
+const AG_ERR_ATT = "sess-g4-AGENTS-err-attention";
+const AG_MIX = "sess-g4-AGENTS-mix";
+const AG_EPOCH = "sess-g4-AGENTS-epoch";
+const AG_STOP_C = "sess-g4-AGENTS-child-stop-c";
+const AG_ERR_C = "sess-g4-AGENTS-child-error-c";
+const AG_STOP_IDLE_C = "sess-g4-AGENTS-stop-idle-c";
+const AG_ERR_ATT_C = "sess-g4-AGENTS-err-attention-c";
+const AG_MIX_STOP = "sess-g4-AGENTS-mix-stop";
+const AG_MIX_RUN = "sess-g4-AGENTS-mix-run";
+const AG_EPOCH_C = "sess-g4-AGENTS-epoch-c";
+
+// Остановленный ребёнок: статус done, endedAt = time_updated. Канарейка в title —
+// в снимок не выходит.
+addSession(db1, { id: AG_STOP, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-child-stop", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_STOP_C, taskType: "subagent_child", parentId: AG_STOP, directory: DIR_ONE, title: CANARIES.title, created: NOW - 120_000, updated: NOW - 60_000, lastOutcome: "interrupted" });
+// Ошибочный ребёнок: статус error, endedAt = time_updated.
+addSession(db1, { id: AG_ERR, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-child-error", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_ERR_C, taskType: "subagent_child", parentId: AG_ERR, directory: DIR_ONE, title: "synth-agents-child-error-c", created: NOW - 120_000, updated: NOW - 60_000, lastOutcome: "error" });
+// Станция idle: единственный остановленный ребёнок, других активных событий agents нет.
+addSession(db1, { id: AG_STOP_IDLE, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-stop-idle", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_STOP_IDLE_C, taskType: "subagent_child", parentId: AG_STOP_IDLE, directory: DIR_ONE, title: "synth-agents-stop-idle-c", created: NOW - 120_000, updated: NOW - 60_000, lastOutcome: "interrupted" });
+// Станция attention: единственное событие станции agents — ошибка ребёнка, нет running.
+addSession(db1, { id: AG_ERR_ATT, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-err-attention", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_ERR_ATT_C, taskType: "subagent_child", parentId: AG_ERR_ATT, directory: DIR_ONE, title: "synth-agents-err-attention-c", created: NOW - 120_000, updated: NOW - 60_000, lastOutcome: "error" });
+// Два ребёнка: остановленный (done) и продолжающий работу (running) → станция active.
+addSession(db1, { id: AG_MIX, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-mix", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_MIX_STOP, taskType: "subagent_child", parentId: AG_MIX, directory: DIR_ONE, title: "synth-agents-mix-stop", created: NOW - 200_000, updated: NOW - 150_000, lastOutcome: "interrupted" });
+addSession(db1, { id: AG_MIX_RUN, taskType: "subagent_child", parentId: AG_MIX, directory: DIR_ONE, title: "synth-agents-mix-run", created: NOW - 100_000, updated: NOW - 90_000 });
+// Инвариант epoch: ребёнок NULL старше окна (unknown) закрывается в проверке.
+addSession(db1, { id: AG_EPOCH, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-epoch", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_EPOCH_C, taskType: "subagent_child", parentId: AG_EPOCH, directory: DIR_ONE, title: "synth-agents-epoch-c", created: NOW - 4_000_000, updated: NOW - 3_900_000 });
+
+// --- 1C: заполнитель «модель думает» при терминальных исходах ребёнка ---
+// interrupted/error не подавляют валидный отдельный триггер (R2 от tool), но сами
+// не создают заполнитель; completed по-прежнему запускает R2. Свежего
+// assistant-обновления и открытой модели в этих фикстурах нет.
+const GX_STOP_TRIGGER = "sess-g4-GAP-stop-trigger";
+const GX_STOP_TRIGGER_C = "sess-g4-GAP-stop-trigger-c";
+const GX_ERR_TRIGGER = "sess-g4-GAP-err-trigger";
+const GX_ERR_TRIGGER_C = "sess-g4-GAP-err-trigger-c";
+const GX_STOP_ONLY = "sess-g4-GAP-stop-only";
+const GX_STOP_ONLY_C = "sess-g4-GAP-stop-only-c";
+const GX_ERR_ONLY = "sess-g4-GAP-err-only";
+const GX_ERR_ONLY_C = "sess-g4-GAP-err-only-c";
+// Интерактивная сессия с одной репликой пользователя и ответом ассистента:
+// общая форма для триггеров GX_* и служебных MS_*.
+const addSessionWithTurn = (db, id, title) => {
+  addSession(db, { id, taskType: "interactive", directory: DIR_ONE, title, created: NOW - 3_600_000, updated: NOW });
+  addMessage(db, { id: `msg-${id}-u`, sessionId: id, sequence: 1, role: "user", time: NOW - 600_000 });
+  addMessage(db, { id: `msg-${id}-a`, sessionId: id, sequence: 2, role: "assistant", time: NOW - 500_000 });
+};
+for (const [id, title] of [
+  [GX_STOP_TRIGGER, "synth-gap-stop-trigger"], [GX_ERR_TRIGGER, "synth-gap-err-trigger"],
+  [GX_STOP_ONLY, "synth-gap-stop-only"], [GX_ERR_ONLY, "synth-gap-err-only"],
+]) {
+  addSessionWithTurn(db1, id, title);
+}
+// Отдельный валидный триггер R2: tool done после начала assistant, в пределах 5 мин.
+for (const [parent, childId, outcome] of [
+  [GX_STOP_TRIGGER, GX_STOP_TRIGGER_C, "interrupted"],
+  [GX_ERR_TRIGGER, GX_ERR_TRIGGER_C, "error"],
+]) {
+  addSession(db1, { id: childId, taskType: "subagent_child", parentId: parent, directory: DIR_ONE, title: `synth-${childId}`, created: NOW - 320_000, updated: NOW - 300_000, lastOutcome: outcome });
+  addToolPart(db1, { id: `prt-${parent}`, messageId: `msg-${parent}-a`, sessionId: parent, sequence: 1, callId: `call-${parent}`, tool: "Bash", status: "completed", start: NOW - 200_000, end: NOW - 60_000, timeCreated: NOW - 200_000, timeUpdated: NOW - 60_000 });
+  addToolUsage(db1, { id: `tu-${parent}`, sessionId: parent, callId: `call-${parent}`, tool: "Bash", status: "completed", started: NOW - 200_000, completed: NOW - 60_000, durationMs: 140_000 });
+}
+// Терминальный исход без другого триггера: заполнитель не создаётся.
+for (const [parent, childId, outcome] of [
+  [GX_STOP_ONLY, GX_STOP_ONLY_C, "interrupted"],
+  [GX_ERR_ONLY, GX_ERR_ONLY_C, "error"],
+]) {
+  addSession(db1, { id: childId, taskType: "subagent_child", parentId: parent, directory: DIR_ONE, title: `synth-${childId}`, created: NOW - 320_000, updated: NOW - 300_000, lastOutcome: outcome });
+}
+
+// --- 1C: источник модели (query_source) ---
+// Служебный запрос не должен считаться работой модели и не должен вытеснять
+// открытый main_turn; завершённый служебный не влияет на кольцо.
+const MS_SVC_OPEN = "sess-g4-MODEL-svc-open";
+const MS_SVC_FRESH = "sess-g4-MODEL-svc-fresh";
+const MS_SVC_DONE_RING = "sess-g4-MODEL-svc-done-ring";
+for (const [id, title] of [
+  [MS_SVC_OPEN, "synth-model-svc-open"], [MS_SVC_FRESH, "synth-model-svc-fresh"],
+  [MS_SVC_DONE_RING, "synth-model-svc-done-ring"],
+]) {
+  addSessionWithTurn(db1, id, title);
+}
+// Открытый служебный с отличимым model_id и без иных признаков работы.
+insertModelUsage(db1, { id: "mu-svc-open", sessionId: MS_SVC_OPEN, querySource: "session_title", modelId: "svc-open-model", status: "running", started: NOW - 120_000 });
+// Более свежий служебный рядом с открытым main_turn: вытеснять нельзя.
+insertModelUsage(db1, { id: "mu-svc-fresh-main", sessionId: MS_SVC_FRESH, querySource: "main_turn", modelId: "main-open-model", status: "running", started: NOW - 600_000 });
+insertModelUsage(db1, { id: "mu-svc-fresh-svc", sessionId: MS_SVC_FRESH, querySource: "session_title", modelId: "svc-newer-model", status: "running", started: NOW - 120_000 });
+// Завершённый служебный с другим input_tokens не должен менять кольцо.
+insertModelUsage(db1, { id: "mu-svc-ring-main", sessionId: MS_SVC_DONE_RING, querySource: "main_turn", modelId: "ring-main-model", status: "completed", started: NOW - 600_000, completed: NOW - 590_000, inputTokens: 4000, outputTokens: 10 });
+insertModelUsage(db1, { id: "mu-svc-ring-svc", sessionId: MS_SVC_DONE_RING, querySource: "session_title", modelId: "svc-done-model", status: "completed", started: NOW - 500_000, completed: NOW - 490_000, inputTokens: 9999, outputTokens: 10 });
+
 db1.close();
 
 // --- профиль 2: сессия D в другом файле ---
@@ -733,6 +867,125 @@ addMessage(db2, { id: "msg-d2", sessionId: D, sequence: 2, role: "assistant", ti
 addToolPart(db2, { id: "prt-d-bash", messageId: "msg-d2", sessionId: D, sequence: 1, callId: "call-d-bash", tool: "Bash", status: "completed", start: t(503), end: t(504), timeCreated: t(503), timeUpdated: t(504) });
 addToolUsage(db2, { id: "tu-d-bash", sessionId: D, callId: "call-d-bash", tool: "Bash", status: "completed", started: t(503), completed: t(504), durationMs: 1000 });
 db2.close();
+
+// --- 1C: неполная схема model_usage (деградация без потери снимка) ---
+// Замена model_usage в уже созданной БД: DROP TABLE снимает и её индексы.
+const replaceModelUsage = (db, {
+  querySource,
+  inputTokens,
+  sessionId = true,
+  status = true,
+  startedAt = true,
+}) => {
+  db.exec("DROP TABLE model_usage");
+  const columns = MODEL_USAGE_COLUMNS.filter((column) => {
+    if (column === "session_id") return sessionId;
+    if (column === "query_source") return querySource;
+    if (column === "status") return status;
+    if (column === "started_at") return startedAt;
+    if (column === "input_tokens") return inputTokens;
+    return true;
+  }).map((column) => `${column} ${MODEL_USAGE_COLUMN_TYPES[column]}`);
+  db.exec(`CREATE TABLE model_usage (${columns.join(", ")})`);
+  // Индексы — только по фактически существующим колонкам.
+  if (sessionId) db.exec("CREATE INDEX model_usage_session_turn_idx ON model_usage(session_id, turn_id)");
+  if (querySource) db.exec("CREATE INDEX model_usage_query_source_idx ON model_usage(query_source)");
+};
+
+// Без query_source: прежняя эвристика выбора открытого запроса, кольцо без кандидата.
+const noSourceDir = join(out, "profile_no_source");
+mkdirSync(noSourceDir, { recursive: true });
+const dbNoSource = openDb(join(noSourceDir, "db.sqlite"), "delete");
+replaceModelUsage(dbNoSource, { querySource: false, inputTokens: true });
+const NS_OPEN = "sess-g4-NOSRC-open";
+addSession(dbNoSource, { id: NS_OPEN, taskType: "interactive", directory: DIR_ONE, title: "synth-nosrc-open", created: NOW - 600_000, updated: NOW });
+addMessage(dbNoSource, { id: "msg-ns-u", sessionId: NS_OPEN, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(dbNoSource, { id: "msg-ns-a", sessionId: NS_OPEN, sequence: 2, role: "assistant", time: NOW - 500_000 });
+dbNoSource.prepare("INSERT INTO model_usage (id, session_id, turn_id, provider_id, model_id, mode, status, started_at, completed_at, input_tokens, output_tokens) VALUES (?,?,NULL,NULL,?,NULL,'running',?,NULL,100,10)")
+  .run("mu-ns-open", NS_OPEN, "ns-open-model", NOW - 120_000);
+dbNoSource.close();
+
+// Без input_tokens: открытый запрос работает, но кольцо не собирается.
+const ringMissingDir = join(out, "profile_ring_missing");
+mkdirSync(ringMissingDir, { recursive: true });
+const dbRingMissing = openDb(join(ringMissingDir, "db.sqlite"), "delete");
+replaceModelUsage(dbRingMissing, { querySource: true, inputTokens: false });
+const RM_DONE = "sess-g4-RINGMISS-done";
+addSession(dbRingMissing, { id: RM_DONE, taskType: "interactive", directory: DIR_ONE, title: "synth-ringmiss-done", created: NOW - 600_000, updated: NOW });
+addMessage(dbRingMissing, { id: "msg-rm-u", sessionId: RM_DONE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(dbRingMissing, { id: "msg-rm-a", sessionId: RM_DONE, sequence: 2, role: "assistant", time: NOW - 500_000 });
+dbRingMissing.prepare("INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, mode, status, started_at, completed_at, output_tokens) VALUES (?,?,?,'main_turn',NULL,?,NULL,'completed',?,?,10)")
+  .run("mu-rm-done", RM_DONE, "turn-rm", "rm-model", NOW - 600_000, NOW - 590_000);
+dbRingMissing.close();
+
+// --- 1C: неполная схема model_usage — отсутствует ровно одна колонка кольца ---
+// Контроль — существующая сессия A и завершённый main_turn mu-a-1 из секции проверок
+// кольца (input_tokens 12000). Единственное отличие каждой БД — отсутствующая
+// колонка; в схеме без session_id строка намеренно не привязывается к сессии.
+const RING_CONTROL = {
+  id: "mu-a-1",
+  sessionId: A,
+  turnId: "turn-a1",
+  querySource: "main_turn",
+  providerId: "synth-provider",
+  modelId: "synth-model",
+  mode: "build",
+  status: "completed",
+  startedAt: t(2),
+  completedAt: t(9),
+  inputTokens: 12000,
+  outputTokens: 500,
+};
+
+const RING_CONTROL_VALUES = {
+  id: RING_CONTROL.id,
+  session_id: RING_CONTROL.sessionId,
+  turn_id: RING_CONTROL.turnId,
+  query_source: RING_CONTROL.querySource,
+  provider_id: RING_CONTROL.providerId,
+  model_id: RING_CONTROL.modelId,
+  mode: RING_CONTROL.mode,
+  status: RING_CONTROL.status,
+  started_at: RING_CONTROL.startedAt,
+  completed_at: RING_CONTROL.completedAt,
+  input_tokens: RING_CONTROL.inputTokens,
+  output_tokens: RING_CONTROL.outputTokens,
+};
+const insertRingControl = (db, { sessionId, status, startedAt }) => {
+  const columns = MODEL_USAGE_COLUMNS.filter((column) => {
+    if (column === "session_id") return sessionId;
+    if (column === "status") return status;
+    if (column === "started_at") return startedAt;
+    return true;
+  });
+  const values = columns.map((column) => RING_CONTROL_VALUES[column]);
+  db.prepare(`INSERT INTO model_usage (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(",")})`).run(...values);
+};
+
+const ringMissingVariants = [
+  { column: "session_id", dir: "profile_ring_missing_session_id", sessionId: false, status: true, startedAt: true },
+  { column: "status", dir: "profile_ring_missing_status", sessionId: true, status: false, startedAt: true },
+  { column: "started_at", dir: "profile_ring_missing_started_at", sessionId: true, status: true, startedAt: false },
+];
+const ringMissingDirs = {};
+for (const variant of ringMissingVariants) {
+  const dir = join(out, variant.dir);
+  mkdirSync(dir, { recursive: true });
+  const db = openDb(join(dir, "db.sqlite"), "delete");
+  replaceModelUsage(db, {
+    querySource: true,
+    inputTokens: true,
+    sessionId: variant.sessionId,
+    status: variant.status,
+    startedAt: variant.startedAt,
+  });
+  addSession(db, { id: A, taskType: "interactive", directory: DIR_ONE, title: CANARIES.title, created: t(0), updated: t(120) });
+  addMessage(db, { id: "msg-a1", sessionId: A, sequence: 1, role: "user", time: t(1), text: CANARIES.prompt });
+  addMessage(db, { id: "msg-a2", sessionId: A, sequence: 2, role: "assistant", time: t(2) });
+  insertRingControl(db, variant);
+  db.close();
+  ringMissingDirs[variant.column] = join(dir, "db.sqlite");
+}
 
 // --- BUSY-фикстура: DELETE-журнал, детерминированная блокировка ---
 
@@ -841,6 +1094,7 @@ const CANARY_TARGETS = [
   { canary: CANARIES.directory, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND directory = ?", params: [E, CANARIES.directory] },
   // Канарейка в title дочерней сессии: метка реально в БД, но в DTO не выходит.
   { canary: CANARIES.title, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND title = ?", params: [AG_RUN, CANARIES.title] },
+  { canary: CANARIES.title, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND title = ?", params: [AG_STOP_C, CANARIES.title] },
 ];
 
 const manifest = {
@@ -848,6 +1102,23 @@ const manifest = {
   canaries: Object.values(CANARIES),
   canaryTargets: CANARY_TARGETS,
   nowMs: NOW,
+  // Контроль кольца: существующая сессия A и завершённый main_turn mu-a-1.
+  // Время и токены принадлежат фикстуре — харнесс не угадывает их.
+  ringMissingControl: {
+    sessionId: A,
+    inputTokens: RING_CONTROL.inputTokens,
+    outputTokens: RING_CONTROL.outputTokens,
+    startedAt: RING_CONTROL.startedAt,
+    completedAt: RING_CONTROL.completedAt,
+    contextWindow: 200000,
+  },
+  // Пять вариантов неполной схемы: две прежние (query_source, input_tokens)
+  // и три новые — отсутствует ровно одна колонка model_usage.
+  ringMissingColumns: ringMissingVariants.map((variant) => ({
+    column: variant.column,
+    db: ringMissingDirs[variant.column],
+    sessionId: A,
+  })),
   sessions: {
     A, B, C, E, F, CS, D,
     M,
@@ -859,12 +1130,23 @@ const manifest = {
     AG, AG_IDLE, AG_THREE, AG_LIMIT, AG_WIN, AG_GAP_OPEN, AG_GAP_DONE, AG_LINKP,
     AG_RUN, AG_OLD, AG_DONE, AG_FUT, AG_DEL, AG_LINK, AG_FORK, AG_OTHER,
     AG_GAP_OPEN_C, AG_GAP_DONE_C,
+    AG_STOP, AG_ERR, AG_STOP_IDLE, AG_ERR_ATT, AG_MIX, AG_EPOCH,
+    AG_STOP_C, AG_ERR_C, AG_STOP_IDLE_C, AG_ERR_ATT_C, AG_MIX_STOP, AG_MIX_RUN, AG_EPOCH_C,
+    GX_STOP_TRIGGER, GX_STOP_TRIGGER_C, GX_ERR_TRIGGER, GX_ERR_TRIGGER_C,
+    GX_STOP_ONLY, GX_STOP_ONLY_C, GX_ERR_ONLY, GX_ERR_ONLY_C,
+    MS_SVC_OPEN, MS_SVC_FRESH, MS_SVC_DONE_RING,
+    NS_OPEN, RM_DONE,
     busy: "sess-g4-BUSY",
     wal: "sess-g4-WAL",
   },
   dirs: {
     profile1: join(p1Dir, "db.sqlite"),
     profile2: join(p2Dir, "db.sqlite"),
+    profileNoSource: join(noSourceDir, "db.sqlite"),
+    profileRingMissing: join(ringMissingDir, "db.sqlite"),
+    profileRingMissingSessionId: ringMissingDirs.session_id,
+    profileRingMissingStatus: ringMissingDirs.status,
+    profileRingMissingStartedAt: ringMissingDirs.started_at,
     busy: join(busyDir, "db.sqlite"),
     walWithSidecars: join(walDir, "snapshot.sqlite"),
     walMainOnlySource: join(walDir, "snapshot.sqlite"),
