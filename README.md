@@ -7,7 +7,7 @@ next to the chat itself, with no calls to the model.
 Policies: ZCode Desktop panel only, no terminal renderer and no LLM/token overhead.
 
 <p align="center">
-  <img src="docs/Screen.jpg" alt="lot-map 0.3.4 panel in dark theme: station map and event feed" width="405">
+  <img src="docs/Screen.jpg" alt="lot-map 0.3.5 panel in dark theme: station map and event feed" width="405">
 </p>
 
 ## Where this came from
@@ -22,18 +22,21 @@ to do and show everything we wanted, but we are working on it. The MIT notice is
 
 ## Status
 
-Current release — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4): rendering parity with the original
-`alexeyw/lot-map` (MIT) — station icons, arc arrows, the diverging ring,
-route curves, `×N`/error badges, SMIL animations; local time in the feed;
-scrolling only in the event list, the map stays put; the running model name in
-the center; the context window from the ZCode model registry; a safe action label.
-Also: `sessionDbPath` autodetect (`off`/auto with evidence), a "newest first"
-feed with an anchor, a "model thinking" ring, an animation toggle
-(`motion`), a 45 s RPC timeout.
+Current release — [v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5): live subagent
+statuses (`interrupted`/`error` turn the "Agents" station off; service requests are not
+counted as model work), avatars of running subagents (only `running`, one per child, up to 8,
+reduced motion respected, gone on `done`/`error`/`unknown`) and a legible red fault counter.
 
-Previous version — [v0.3.3](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.3)
+Previous version — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4):
+rendering parity with the original `alexeyw/lot-map` (MIT) — station icons, arc arrows, the
+diverging ring, route curves, `×N`/error badges, SMIL animations; local time in the feed;
+scrolling only in the event list, the map stays put; the running model name in the center;
+the context window from the ZCode model registry; a safe action label; `sessionDbPath`
+autodetect, a "newest first" feed with an anchor, a "model thinking" ring, an animation
+toggle (`motion`), a 45 s RPC timeout.
+Earlier — [v0.3.3](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.3)
 with the `lot-map-0.3.3-windows-x64.zip` archive and `SHA256SUMS.txt`: a compact
-radial map from 400 px and a measured context ring; earlier — [v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2).
+radial map from 400 px and a measured context ring; [v0.3.2](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.2).
 In the Desktop sidebar the panel is about 405 px wide — by default it shows the
 compact radial "model in the center" map (400–639 px); from 640 px — wide,
 below 400 px — narrow.
@@ -78,9 +81,9 @@ anything from the workspace as a plugin: the installed copy lives in the ZCode c
 The plugin needs no Node or npm — the runtime ships in the package.
 
 The ready package is published in the
-[v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4) release:
+[v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5) release:
 
-1. Download `lot-map-0.3.4-windows-x64.zip` and `SHA256SUMS.txt` from the release page.
+1. Download `lot-map-0.3.5-windows-x64.zip` and `SHA256SUMS.txt` from the release page.
 2. Verify the archive SHA-256 against `SHA256SUMS.txt`.
 3. Unpack the archive into any permanent directory; the marketplace root is the
    directory with `marketplace.json`. After installation do not move or delete

@@ -216,6 +216,57 @@
     .map-station[data-station="memory"] .map-badge { stroke: var(--ok); }
     .map-badge--fault { fill: var(--fail); stroke: none; }
 
+    /* Аватары работающих субагентов: самостоятельный порт наблюдаемого wf-face ZCode. */
+    .map-agent-orbit { pointer-events: none; }
+    .map-agent-orbit__item { offset-anchor: auto; offset-rotate: 0deg; }
+    .map-agent-orbit__item[data-orbit-motion="css"] {
+      animation: lm-agent-orbit linear infinite;
+      /* Длительность — из TS (createAgentOrbit), дефолт совпадает с ORBIT_LAP_MS. */
+      animation-duration: var(--lm-orbit-duration, 12s);
+      animation-delay: var(--lm-orbit-delay, 0ms);
+    }
+    @keyframes lm-agent-orbit {
+      from { offset-distance: 0%; }
+      to { offset-distance: 100%; }
+    }
+    .lm-face { --lm-face-body: #3c82f6; --lm-face-eye: #fff; }
+    .lm-face-eyes { fill: var(--lm-face-eye); }
+    .lm-face-body {
+      fill: var(--lm-face-body);
+      stroke: var(--bg);
+      stroke-width: 1;
+      paint-order: stroke fill;
+    }
+    .lm-face-lids { transform-box: fill-box; transform-origin: 50%; }
+    .lm-face [data-eye-expression] { display: none; }
+    .lm-face[data-expression="pill"] [data-eye-expression="pill"] { display: inline; }
+    .lm-face-closed { opacity: 0; }
+    .lm-face[data-motion="scanning"] .lm-face-lids {
+      animation: lm-face-blink 2.8s ease-in-out infinite;
+      animation-delay: var(--lm-blink-delay, 0ms);
+    }
+    .lm-face[data-motion="scanning"] .lm-face-closed {
+      animation: lm-face-closed-blink 2.8s ease-in-out infinite;
+      animation-delay: var(--lm-blink-delay, 0ms);
+    }
+    .lm-face[data-motion="scanning"] .lm-face-eyes {
+      animation: lm-face-glance 6.4s ease-in-out infinite;
+      animation-delay: var(--lm-glance-delay, 0ms);
+    }
+    @keyframes lm-face-blink {
+      0%, 70%, 100% { opacity: 1; transform: scaleY(1); }
+      35% { opacity: 0; transform: scaleY(0.333333); }
+    }
+    @keyframes lm-face-closed-blink {
+      0%, 70%, 100% { opacity: 0; }
+      35% { opacity: 1; }
+    }
+    @keyframes lm-face-glance {
+      0%, 62%, 100% { transform: translateX(0); }
+      70%, 80% { transform: translateX(-3px); }
+      88% { transform: translateX(0); }
+    }
+
     /* Пульсы, рябь и луч: цвет — из закрытой палитры, геометрия — SMIL. */
     .map-pulse { fill: var(--hot); stroke: none; }
     .map-pulse--memory { fill: var(--mem-hot); }
@@ -238,10 +289,21 @@
 
     .map-node-count, .map-node-alerts {
       font-family: "SF Mono", ui-monospace, Menlo, monospace;
-      paint-order: stroke; stroke: var(--bg); stroke-width: 3px;
     }
-    .map-node-count { font-size: 8.5px; fill: var(--hot); }
-    .map-node-alerts { font-size: 9px; font-weight: 700; fill: var(--bg); }
+    .map-node-count {
+      paint-order: stroke;
+      stroke: var(--bg);
+      stroke-width: 3px;
+      font-size: 8.5px;
+      fill: var(--hot);
+    }
+    .map-node-alerts {
+      font-size: 10px;
+      font-weight: 700;
+      fill: var(--bg);
+    }
+    .map-node-alerts[data-alert-len="2"] { font-size: 8.5px; }
+    .map-node-alerts[data-alert-len="3"] { font-size: 7px; }
     .topology-note { color: var(--muted); font-size: 11px; margin: 6px 0 0; }
     .state-note { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
     .row {

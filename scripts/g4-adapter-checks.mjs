@@ -40,21 +40,92 @@ const serverPath = serverArg === undefined
   ? DEFAULT_SERVER_PATH
   : (isAbsolute(serverArg) ? serverArg : resolve(root, serverArg));
 
-// Фикстуры пересоздаются при каждом прогоне: проверки мутируют их
-// (live-writer, шумовые строки) — изоляция проверяется на чистых данных.
-const synth = spawnSync(process.execPath, [join(root, "scripts", "g4-synth-db.mjs"), `out=${out}`], { encoding: "utf8" });
-if (synth.status !== 0) {
-  // Отказ генератора (например, защищённое расположение out) — с кодом и текстом,
-  // до любых действий харнесса.
-  console.error(`fixture generation failed (exit ${String(synth.status)}): ${synth.stderr}`);
-  process.exit(1);
+// Изолированные контрольные сценарии (§1.3, §2.2): запускаются без фикстур,
+// серверов и полного G4, только на синтетических путях внутри QA-каталога.
+// manifest и идентификаторы фикстур объявлены снаружи блока, чтобы были видны
+// в общем сценарии ниже; при control-режиме блок не выполняется.
+const controlMode = arg("control");
+let manifest;
+let A, B, C, E, F, CS, D, M, DT, FB, DIRS;
+if (controlMode === undefined) {
+  // Фикстуры пересоздаются при каждом прогоне: проверки мутируют их
+  // (live-writer, шумовые строки) — изоляция проверяется на чистых данных.
+  const synth = spawnSync(process.execPath, [join(root, "scripts", "g4-synth-db.mjs"), `out=${out}`], { encoding: "utf8" });
+  if (synth.status !== 0) {
+    // Отказ генератора (например, защищённое расположение out) — с кодом и текстом,
+    // до любых действий харнесса.
+    console.error(`fixture generation failed (exit ${String(synth.status)}): ${synth.stderr}`);
+    process.exit(1);
+  }
+  manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+  ({ A, B, C, E, F, CS, D, M, DT, FB } = manifest.sessions);
+  DIRS = manifest.dirs;
 }
-const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
-
-const { A, B, C, E, F, CS, D, M, DT, FB } = manifest.sessions;
-const DIRS = manifest.dirs;
 const REQUEST_CONTEXT_KEY = "com.zcode/request-context";
 const OWN_TOOL_NAME = "mcp__plugin_lot-map_board__get_board";
+
+// Сканер меток: один и тот же для снимков, RPC, stderr и положительного контроля
+// захвата. canaryHit — обёртка над канарейками манифеста.
+const scanMarkers = (text, markers) => markers.filter((marker) => text.includes(marker));
+const canaryHit = (text) => scanMarkers(text, manifest.canaries);
+
+// Живой буфер stderr: объект-держатель переживает spread состояния сервера и
+// читается на событии close, поэтому захват не теряется (старая версия копировала
+// пустую строку в момент openServer). Байты — сумма длин реальных чанков, без
+// байтов-разделителей; пустой stderr допустим.
+const createStderrCapture = () => {
+  const chunks = [];
+  return {
+    chunks,
+    text: () => chunks.map((chunk) => chunk.toString("utf8")).join(""),
+    bytes: () => chunks.reduce((total, chunk) => total + chunk.length, 0),
+  };
+};
+
+const spawnWithStderrCapture = (command, args, env) => {
+  const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env });
+  const stderr = createStderrCapture();
+  child.stderr.on("data", (chunk) => {
+    stderr.chunks.push(chunk);
+  });
+  return { child, stderr };
+};
+
+// Профильные пути из среды запуска не наследуются: каждый дочерний сервер получает
+// свежий изолированный дом, а настройки передаются только через envExtra. Явный
+// HOME/USERPROFILE в envExtra (авто-кейсы) имеет приоритет. Унаследованные ключи
+// отфильтровываются по ФАКТИЧЕСКИМ именам без учёта регистра (на Windows
+// hOmE/UsErPrOfIlE и смешанные варианты профильных ключей не обходят фильтр).
+// baseEnv позволяет контролю подать искусственное окружение, не меняя process.env.
+const ISOLATED_ENV_KEYS = [
+  "HOME", "USERPROFILE",
+  "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB",
+  "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
+  "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+  "ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE",
+  "ZCODE_LOT_MAP_CONTEXT_WINDOW", "ZCODE_LOT_MAP_NOW_MS",
+  "ZCODE_LOT_MAP_SNAPSHOT_BYTES", "ZCODE_LOT_MAP_MOTION",
+];
+const ISOLATED_ENV_LOWER = new Set(ISOLATED_ENV_KEYS.map((key) => key.toLowerCase()));
+let isolatedHomeCounter = 0;
+const isolatedHomes = [];
+const childEnv = (envExtra, baseEnv = process.env) => {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (ISOLATED_ENV_LOWER.has(key.toLowerCase())) delete env[key];
+  }
+  const home = join(out, "isolated-homes", `home-${process.pid}-${isolatedHomeCounter++}`);
+  mkdirSync(home, { recursive: true });
+  env.HOME = home;
+  env.USERPROFILE = home;
+  const merged = { ...env, ...envExtra };
+  isolatedHomes.push(merged.HOME);
+  return merged;
+};
+
+// Изоляция профиля — проверяема: свежий дом внутри QA-каталога, а не профиль
+// запуска. Контроль не открывает и не читает профиль пользователя.
+const isolatedProbe = childEnv({});
 
 const results = [];
 const allSnapshots = [];
@@ -63,6 +134,13 @@ const allSnapshots = [];
 const rpcResponses = [];
 const stderrCases = [];
 const discoveryResponses = [];
+
+check("child-profile-isolated",
+  isolatedProbe.HOME === isolatedProbe.USERPROFILE
+  && resolve(isolatedProbe.HOME).startsWith(resolve(out))
+  && isolatedProbe.HOME !== process.env.HOME
+  && isolatedProbe.USERPROFILE !== process.env.USERPROFILE,
+  `HOME=${String(isolatedProbe.HOME)}`);
 
 function check(id, ok, detail) {
   results.push({ id, ok, detail: detail ?? "" });
@@ -89,15 +167,17 @@ const sha256File = (path) => createHash("sha256").update(readFileSync(path)).dig
 
 // --- транспорт: один процесс сервера на группу случаев ---
 
-function openServer(envExtra) {
-  const child = spawn(process.execPath, [serverPath], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ...envExtra },
+function openServer(envExtra, command = [serverPath]) {
+  const { child, stderr } = spawnWithStderrCapture(process.execPath, command, childEnv(envExtra));
+  const state = { child, pending: new Map(), initiated: [], buffer: "", nextId: 1, stderr };
+  // Ожидание close регистрируем здесь, до любых await: если процесс завершится
+  // раньше, чем вызовут closeServer, событие не потеряется. Ограничение по времени
+  // не даёт проверке висеть вечно; буфер после таймаута всё равно читается.
+  const closeWait = new Promise((resolveClose) => {
+    const timer = setTimeout(() => { resolveClose(); }, 10_000);
+    child.once("close", () => { clearTimeout(timer); resolveClose(); });
   });
-  const state = { child, pending: new Map(), initiated: [], buffer: "", nextId: 1, stderr: "" };
-  child.stderr.on("data", (chunk) => {
-    state.stderr += chunk.toString("utf8");
-  });
+  state.closeWait = closeWait;
   child.stdout.on("data", (chunk) => {
     state.buffer += chunk.toString("utf8");
     for (;;) {
@@ -178,15 +258,69 @@ async function initServer(envExtra, discover = false) {
   return server;
 }
 
-function closeServer(server) {
-  server.child.kill();
-  return new Promise((resolve) => server.child.on("close", () => {
-    // Наблюдение stderr: пустые строки тоже учитываем как наблюдаемый выход.
-    stderrCases.push(server.stderr);
-    resolve();
-  }));
+function closeServer(server, { record = true, kill = true } = {}) {
+  // kill=false — контрольный процесс должен завершиться штатно (метка пишется
+  // после возврата openServer), поэтому ждём его собственный close.
+  if (kill) server.child.kill();
+  // Ждём ранее зарегистрированное событие close (обработчик не вешается после
+  // kill), затем передаём живой буфер в наблюдения тем же путём, что и у серверов.
+  // record=false — только для контроля захвата: его метка не смешивается со
+  // служебным агрегатом stderrCases.
+  return server.closeWait.then(() => {
+    if (record) stderrCases.push(server.stderr);
+  });
 }
 
+// Положительный контроль сквозного захвата stderr: синтетический процесс идёт
+// через тот же openServer, что и серверы G4, пишет известную метку в stderr после
+// возврата состояния и штатно закрывается; результат пропускается через тот же
+// closeServer и тот же сканер (scanMarkers). Наблюдение контроля отдельное: его
+// метка не попадает в чистый агрегат stderrCases. Сырой stderr не печатаем.
+const G4_STDERR_CONTROL_MARKER = "G4-STDERR-CAPTURE-CONTROL-9c1f";
+const runStderrCaptureControl = async () => {
+  const script = `setTimeout(() => { process.stderr.write(${JSON.stringify(`${G4_STDERR_CONTROL_MARKER}\n`)}); }, 20);`;
+  const server = openServer({}, ["-e", script]);
+  await closeServer(server, { record: false, kill: false });
+  const hits = scanMarkers(server.stderr.text(), [G4_STDERR_CONTROL_MARKER]);
+  check("stderr-capture-control", hits.length === 1,
+    `stderr: байт=${server.stderr.bytes()}, метка найдена=${hits.length === 1}`);
+};
+
+// Контроль регистронезависимой фильтрации профильных ключей (§2.2). Искусственный
+// набор передаётся в тот же childEnv как базовое окружение, не меняя process.env
+// текущей сессии; все пути — только внутри QA-каталога. Без явного db ни один
+// вариант профильного ключа не наследуется; с явным db остаётся только
+// каноническое значение, а несвязанный ключ сохраняется.
+const runChildEnvControl = () => {
+  const qaRoot = resolve(out);
+  const inherited = {
+    hOmE: join(qaRoot, "qa-env", "inherited-home"),
+    UsErPrOfIlE: join(qaRoot, "qa-env", "inherited-userprofile"),
+    Zcode_Session_Db_Path: join(qaRoot, "qa-env", "inherited-session-db-path.db"),
+    ZcOdE_SeSsIoN_Db: join(qaRoot, "qa-env", "inherited-session-db.db"),
+    QA_CHILD_ENV_UNRELATED: "QA-CHILD-ENV-UNRELATED-VALUE",
+  };
+  const leaks = (env, allowed = []) => Object.keys(env)
+    .filter((key) => !allowed.includes(key))
+    .filter((key) => ISOLATED_ENV_LOWER.has(key.toLowerCase()));
+  const noDb = childEnv({}, inherited);
+  const noDbLeaks = leaks(noDb, ["HOME", "USERPROFILE"]);
+  const freshHome = noDb.HOME === noDb.USERPROFILE
+    && resolve(noDb.HOME).startsWith(qaRoot)
+    && noDb.HOME !== inherited.hOmE
+    && noDb.HOME !== inherited.UsErPrOfIlE;
+  const testDb = join(qaRoot, "qa-env", "explicit-test.db");
+  const withDb = childEnv({ ZCODE_SESSION_DB_PATH: testDb }, inherited);
+  const dbLeaks = leaks(withDb, ["HOME", "USERPROFILE", "ZCODE_SESSION_DB_PATH"]);
+  const dbCanonical = withDb.ZCODE_SESSION_DB_PATH === testDb;
+  const unrelatedKept = noDb.QA_CHILD_ENV_UNRELATED === inherited.QA_CHILD_ENV_UNRELATED
+    && withDb.QA_CHILD_ENV_UNRELATED === inherited.QA_CHILD_ENV_UNRELATED;
+  check("child-env-case-insensitive",
+    noDbLeaks.length === 0 && freshHome && dbLeaks.length === 0 && dbCanonical && unrelatedKept,
+    `без db утечек=${noDbLeaks.length}, с db утечек=${dbLeaks.length}, явный db=${String(dbCanonical)}, несвязный ключ=${String(unrelatedKept)}`);
+};
+
+if (controlMode === undefined) {
 // --- ожидаемые составы событий (kind|station|labelKey|status) ---
 
 const EXPECTED_A = [
@@ -370,20 +504,23 @@ try {
   check("classify-map-case-insensitive", mapSigCount("toolCall|you|station.you|done") === 1,
     "AskUserQuestion с другим регистром → you");
 
-  check("server-hygiene-iso", iso.initiated.length === 0 && iso.stderr.length === 0,
-    `сервер не инициирует сообщений; stderr=${iso.stderr.length} байт`);
 } finally {
+  // Тишину проверяем после close: поздний stderr уже в живом буфере, поэтому
+  // непустой поздний вывод (даже без канарейки) проваливает проверку.
   await closeServer(iso);
+  const isoStderrHits = canaryHit(iso.stderr.text());
+  check("server-hygiene-iso", iso.initiated.length === 0 && iso.stderr.bytes() === 0 && isoStderrHits.length === 0,
+    `сервер не инициирует сообщений; stderr=${iso.stderr.bytes()} байт, меток=${isoStderrHits.length}`);
 }
 
 // 1c. Признаки работы модели (§3) на фиксированных часах NOW.
+const modelStatusOf = (snapshot) =>
+  snapshot?.events.find((event) => event.kind === "modelTurn")?.status ?? null;
 const live = await initServer({
   ZCODE_SESSION_DB_PATH: DIRS.profile1,
   ZCODE_LOT_MAP_NOW_MS: String(manifest.nowMs),
 });
 try {
-  const modelStatusOf = (snapshot) =>
-    snapshot?.events.find((event) => event.kind === "modelTurn")?.status ?? null;
   const f1a = await live.getBoard(manifest.sessions.F1, "F1-a");
   const f1b = await live.getBoard(manifest.sessions.F1, "F1-b");
   check("live-flight-running", modelStatusOf(f1a.snapshot) === "running",
@@ -423,13 +560,17 @@ try {
   const runningModel = (snapshot) => modelTurns(snapshot).filter((event) => event.status === "running");
   const isoAgo = (ms) => new Date(manifest.nowMs - ms).toISOString();
   const gapRead = async (id) => (await live.getBoard(id, id)).snapshot;
-  const gapExpect = async (id, expected, label) => {
-    const snapshot = await gapRead(id);
+  // requireOk: сначала требуем успешный RPC и привязанный снимок availability=ok;
+  // иначе отрицательное утверждение («заполнителя нет») прошло бы на пустом
+  // ответе или деградации. Ошибка RPC/деградация — FAIL.
+  const gapExpect = async (id, expected, label, { requireOk = false } = {}) => {
+    const { error, snapshot } = await live.getBoard(id, id);
     const running = runningModel(snapshot);
-    const ok = expected
+    const shapeOk = expected
       ? running.length === 1 && running[0].startedAt === expected
       : running.length === 0;
-    check(label, ok, `running=${String(running.length)} startedAt=${String(running[0]?.startedAt)}`);
+    const ok = shapeOk && (!requireOk || (error === null && snapshot?.availability === "ok"));
+    check(label, ok, `running=${String(running.length)} startedAt=${String(running[0]?.startedAt)} avail=${String(snapshot?.availability)} err=${String(error)}`);
     return snapshot;
   };
 
@@ -509,9 +650,12 @@ try {
     agRunning !== undefined && agRunning.station === "agents" && agRunning.labelKey === "tool.agent"
       && agRunning.endedAt === null && agRunning.startedAt === isoAgo(120_000),
     `event=${JSON.stringify(agRunning ?? null)}`);
+  // Завершённый (last_outcome = completed) ребёнок: точный endedAt по времени
+  // фикстуры (time_updated ребёнка AG_DONE = NOW-300s).
+  const doneChildren = agChildren.filter((event) => event.status === "done");
   check("agents-child-done-ended",
-    agChildren.filter((event) => event.status === "done").every((event) => event.endedAt !== null),
-    "у done есть endedAt");
+    doneChildren.length === 1 && doneChildren[0].endedAt === isoAgo(300_000),
+    `done endedAt=${String(doneChildren[0]?.endedAt)} (ожидание ${isoAgo(300_000)})`);
   check("agents-child-unknown-no-end",
     agChildren.filter((event) => event.status === "unknown").every((event) => event.endedAt === null),
     "у unknown endedAt = null");
@@ -565,15 +709,193 @@ try {
       && childrenOf(agWin).length === 2,
     `events=${String(agWin?.events?.length)} childSession=${String(childrenOf(agWin).length)} truncated=${String(agWin?.coverage?.truncatedEvents)}`);
 
-  const titleCanary = (manifest.canaryTargets ?? []).find((target) => target.params?.[0] === S.AG_RUN)?.canary;
+  const canaryFor = (sessionId) =>
+    (manifest.canaryTargets ?? []).find((target) => target.params?.[0] === sessionId)?.canary;
+  const titleCanary = canaryFor(S.AG_RUN);
   check("agents-title-canary-absent",
     titleCanary !== undefined && !JSON.stringify(agSnap).includes(titleCanary),
     "title дочерней сессии не выходит в снимок");
 
-  check("live-server-hygiene", live.initiated.length === 0 && live.stderr.length === 0,
-    `инициативных=${String(live.initiated.length)}, stderr=${String(live.stderr.length)} байт`);
+  // 1c-4. Терминальные исходы дочерних сессий (interrupted/error): статусы,
+  // точный endedAt, станции. Часы — те же NOW; старые проверки AG не меняются.
+  const agStop = await gapRead(S.AG_STOP);
+  const stopChildren = childrenOf(agStop);
+  check("agents-child-stop-status", stopChildren.length === 1 && stopChildren[0].status === "done",
+    `childSession=${String(stopChildren.length)} status=${String(stopChildren[0]?.status)}`);
+  check("agents-child-stop-ended",
+    stopChildren[0]?.startedAt === isoAgo(120_000) && stopChildren[0]?.endedAt === isoAgo(60_000),
+    `startedAt=${String(stopChildren[0]?.startedAt)} endedAt=${String(stopChildren[0]?.endedAt)}`);
+  const agErr = await gapRead(S.AG_ERR);
+  const errChildren = childrenOf(agErr);
+  check("agents-child-error-status", errChildren.length === 1 && errChildren[0].status === "error",
+    `childSession=${String(errChildren.length)} status=${String(errChildren[0]?.status)}`);
+  check("agents-child-error-ended",
+    errChildren[0]?.startedAt === isoAgo(120_000) && errChildren[0]?.endedAt === isoAgo(60_000),
+    `startedAt=${String(errChildren[0]?.startedAt)} endedAt=${String(errChildren[0]?.endedAt)}`);
+  const agStopIdle = await gapRead(S.AG_STOP_IDLE);
+  check("agents-stop-idle-station", stationOf(agStopIdle, "agents") === "idle",
+    `станция agents=${String(stationOf(agStopIdle, "agents"))}`);
+  const agErrAtt = await gapRead(S.AG_ERR_ATT);
+  check("agents-error-attention-station", stationOf(agErrAtt, "agents") === "attention",
+    `станция agents=${String(stationOf(agErrAtt, "agents"))}`);
+  const agMix = await gapRead(S.AG_MIX);
+  const mixStatuses = childrenOf(agMix).map((event) => event.status).sort();
+  check("agents-mix-statuses",
+    childrenOf(agMix).length === 2 && mixStatuses.join(",") === "done,running",
+    `статусы: ${mixStatuses.join(",")}`);
+  check("agents-station-active-other-child", stationOf(agMix, "agents") === "active",
+    `станция agents=${String(stationOf(agMix, "agents"))}`);
+  const stopTitleCanary = canaryFor(S.AG_STOP_C);
+  check("agents-stop-title-canary-absent",
+    stopTitleCanary !== undefined && !JSON.stringify(agStop).includes(stopTitleCanary),
+    "title остановленного ребёнка не выходит в снимок");
+
+  // Контрактный guard новых статусов: поля и допустимые значения наборов.
+  const CONTRACT_EVENT_STATUSES = new Set(["running", "done", "error", "denied", "partial", "unknown"]);
+  const contractShapeOk = (snapshot) =>
+    (snapshot?.events ?? []).every((event) =>
+      CONTRACT_EVENT_STATUSES.has(event.status)
+      && (event.startedAt === null || Number.isFinite(Date.parse(event.startedAt)))
+      && (event.endedAt === null || Number.isFinite(Date.parse(event.endedAt))));
+  const STATION_STATUSES = new Set(["unknown", "idle", "active", "attention"]);
+  const stationsOk = (snapshot) =>
+    (snapshot?.stations ?? []).every((station) => STATION_STATUSES.has(station.status));
+  // Частичный контрактный guard: на деградировавшем снимке с пустым окном он
+  // прошёл бы пусто. Сначала требуем привязанный снимок availability=ok.
+  check("new-statuses-contract-shape",
+    [agStop, agErr, agStopIdle, agErrAtt, agMix].every((snapshot) =>
+      snapshot?.availability === "ok" && contractShapeOk(snapshot) && stationsOk(snapshot)),
+    "новые статусы и станции в контрактных наборах (снимок ok)");
+
+  // Повторное чтение неизменной БД — тот же снимок.
+  const agStopAgain = await gapRead(S.AG_STOP);
+  check("agents-snapshot-repeat-stable", JSON.stringify(agStopAgain) === JSON.stringify(agStop),
+    "повторное чтение AG_STOP даёт тот же снимок");
+
+  // Заполнитель при терминальных исходах ребёнка: interrupted/error не подавляют
+  // отдельный валидный триггер и сами его не создают.
+  await gapExpect(S.GX_STOP_TRIGGER, isoAgo(60_000), "gap-stop-trigger-fills");
+  await gapExpect(S.GX_ERR_TRIGGER, isoAgo(60_000), "gap-err-trigger-fills");
+  await gapExpect(S.GX_STOP_ONLY, null, "gap-stop-only-no-trigger", { requireOk: true });
+  await gapExpect(S.GX_ERR_ONLY, null, "gap-err-only-no-trigger", { requireOk: true });
+
+  // Источник модели: служебный запрос не работа модели. Отрицательные утверждения
+  // (нет modelName, не вытесняет открытый ход) сначала требуют успешный RPC и
+  // привязанный снимок availability=ok; ошибка RPC или деградация — FAIL.
+  const svcOpenResult = await live.getBoard(S.MS_SVC_OPEN, S.MS_SVC_OPEN);
+  const svcOpen = svcOpenResult.snapshot;
+  check("model-svc-open-not-running", modelStatusOf(svcOpen) === "done", `model=${String(modelStatusOf(svcOpen))}`);
+  check("model-svc-open-signature",
+    svcOpenResult.error === null && svcOpen?.availability === "ok" && svcOpen?.modelName == null,
+    `modelName=${String(svcOpen?.modelName)} avail=${String(svcOpen?.availability)}`);
+  const svcFreshResult = await live.getBoard(S.MS_SVC_FRESH, S.MS_SVC_FRESH);
+  const svcFresh = svcFreshResult.snapshot;
+  check("model-svc-fresh-not-preempt",
+    svcFreshResult.error === null && svcFresh?.availability === "ok"
+      && svcFresh?.modelName === "main-open-model" && modelStatusOf(svcFresh) === "running",
+    `modelName=${String(svcFresh?.modelName)} model=${String(modelStatusOf(svcFresh))} (ожидание main-open-model/running)`);
+
+  // Прежний epoch при переходе статуса (unknown → done).
+  const agEpoch = await gapRead(S.AG_EPOCH);
+  const epochBefore = agEpoch?.epoch;
+  const epochWriter = new DatabaseSync(DIRS.profile1);
+  epochWriter.prepare("UPDATE session SET last_outcome = 'completed', time_updated = ? WHERE id = ?")
+    .run(manifest.nowMs - 30_000, S.AG_EPOCH_C);
+  epochWriter.close();
+  const agEpochAfter = await gapRead(S.AG_EPOCH);
+  check("agents-epoch-stable-on-status-change",
+    agEpochAfter?.epoch === epochBefore && childrenOf(agEpochAfter)[0]?.status === "done",
+    `epoch ${String(epochBefore)} → ${String(agEpochAfter?.epoch)}, статус=${String(childrenOf(agEpochAfter)[0]?.status)}`);
+
 } finally {
+  // Тишину проверяем после close: поздний stderr уже в живом буфере.
   await closeServer(live);
+  const liveStderrHits = canaryHit(live.stderr.text());
+  check("live-server-hygiene", live.initiated.length === 0 && live.stderr.bytes() === 0 && liveStderrHits.length === 0,
+    `инициативных=${String(live.initiated.length)}, stderr=${String(live.stderr.bytes())} байт, меток=${String(liveStderrHits.length)}`);
+}
+
+// 1c-5. Неполная схема model_usage: снимок доступен, деградирует только кольцо.
+// Пять вариантов: без query_source, без input_tokens и три из
+// manifest.ringMissingColumns (session_id, status, started_at). Все запуски и
+// полный контроль используют одно фиксированное окно и отключённый внешний
+// реестр; полный контроль (профиль 1, сессия A, завершённый main_turn mu-a-1)
+// обязан дать измеренное кольцо.
+const HERMETIC_REGISTRY = {
+  // Герметичность: реестр машины в G4 не читается; только ручной число.
+  ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "",
+  ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: "",
+};
+const ringControl = manifest.ringMissingControl;
+const RING_WINDOW_TOKENS = String(ringControl?.contextWindow ?? 200000);
+const ringEnv = (dbPath) => ({
+  ZCODE_SESSION_DB_PATH: dbPath,
+  ZCODE_LOT_MAP_NOW_MS: String(manifest.nowMs),
+  ZCODE_LOT_MAP_CONTEXT_WINDOW: RING_WINDOW_TOKENS,
+  ...HERMETIC_REGISTRY,
+});
+
+if (ringControl === undefined) {
+  check("ring-incomplete-control-measured", false, "manifest.ringMissingControl отсутствует (договор A↔B)");
+} else {
+  const ringControlServer = await initServer(ringEnv(DIRS.profile1));
+  try {
+    const controlResult = await ringControlServer.getBoard(ringControl.sessionId, "ring-incomplete-control");
+    const controlRing = controlResult.snapshot?.ring;
+    check("ring-incomplete-control-measured",
+      controlResult.error === null && controlResult.snapshot?.availability === "ok"
+        && controlRing?.status === "measured"
+        && controlRing.numerator === ringControl.inputTokens
+        && controlRing.denominator === ringControl.contextWindow,
+      `ring=${JSON.stringify(controlRing)} (ожидание ${String(ringControl.inputTokens)}/${String(ringControl.contextWindow)})`);
+  } finally {
+    await closeServer(ringControlServer);
+  }
+}
+
+const incompleteSchemas = [
+  {
+    column: "query_source",
+    db: DIRS.profileNoSource,
+    sessionId: manifest.sessions.NS_OPEN,
+    availableId: "no-source-snapshot-available",
+    ringId: "no-source-ring-unknown",
+  },
+  {
+    column: "input_tokens",
+    db: DIRS.profileRingMissing,
+    sessionId: manifest.sessions.RM_DONE,
+    availableId: "ring-missing-snapshot-available",
+    ringId: "ring-missing-ring-unknown",
+  },
+  ...(manifest.ringMissingColumns ?? []).map((entry) => ({
+    column: entry.column,
+    db: entry.db,
+    sessionId: entry.sessionId,
+    availableId: `ring-missing-${entry.column}-snapshot-available`,
+    ringId: `ring-missing-${entry.column}-ring-unknown`,
+  })),
+];
+for (const item of incompleteSchemas) {
+  const server = await initServer(ringEnv(item.db));
+  try {
+    const result = await server.getBoard(item.sessionId, `incomplete-${item.column}`);
+    const snap = result.snapshot;
+    check(item.availableId,
+      result.error === null && snap?.availability === "ok",
+      `avail=${String(snap?.availability)} degrade=${String(snap?.degrade?.code)}`);
+    check(item.ringId,
+      result.error === null && snap?.availability === "ok" && snap?.ring?.status === "unknown",
+      `ring=${JSON.stringify(snap?.ring)}`);
+    if (item.column === "query_source") {
+      // Без query_source сохраняется прежняя эвристика выбора открытого запроса.
+      check("no-source-open-heuristic",
+        snap?.availability === "ok" && modelStatusOf(snap) === "running" && snap?.modelName === "ns-open-model",
+        `model=${String(modelStatusOf(snap))} modelName=${String(snap?.modelName)}`);
+    }
+  } finally {
+    await closeServer(server);
+  }
 }
 
 // 1d. Кольцо контекста (0.3.3): знаменатель — окно из настройки, числитель —
@@ -581,14 +903,9 @@ try {
 // завершённого хода — unknown (нулевое заполнение недопустимо). Снимок собирает
 // сервер через parseBoardSnapshotV1, поэтому успешный ответ уже валиден; здесь
 // дополнительно проверяем форму кольца явно.
-const HERMETIC_REGISTRY = {
-  // Герметичность: реестр машины в G4 не читается; только ручное число.
-  ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "",
-  ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: "",
-};
 const ringServer = await initServer({
   ZCODE_SESSION_DB_PATH: DIRS.profile1,
-  ZCODE_LOT_MAP_CONTEXT_WINDOW: "200000",
+  ZCODE_LOT_MAP_CONTEXT_WINDOW: RING_WINDOW_TOKENS,
   ...HERMETIC_REGISTRY,
 });
 try {
@@ -604,6 +921,12 @@ try {
       && ringNoTurn.snapshot.ring.numerator === undefined
       && ringNoTurn.snapshot.ring.denominator === undefined,
     `ring=${JSON.stringify(ringNoTurn.snapshot?.ring)}`);
+  // Завершённый служебный запрос с другим input_tokens не влияет на кольцо:
+  // числитель берётся только из последнего завершённого main_turn.
+  const ringSvc = await ringServer.getBoard(manifest.sessions.MS_SVC_DONE_RING, "ring-svc-done");
+  check("model-ring-svc-done-ignored",
+    ringSvc.snapshot?.ring?.status === "measured" && ringSvc.snapshot.ring.numerator === 4000,
+    `ring=${JSON.stringify(ringSvc.snapshot?.ring)}`);
   const ringShapeOk = (snapshot) => {
     const ring = snapshot?.ring;
     if (ring === null || ring === undefined) return true;
@@ -1190,7 +1513,7 @@ try {
 
 // 9. Приватность: полный RPC-конверт, stderr и discovery + положительные контроли.
 // Блок идёт после всех серверов, чтобы наблюдаемые выходы включали секции 8/8b.
-const canaryHit = (text) => manifest.canaries.filter((canary) => text.includes(canary));
+// Сканер меток общий (scanMarkers/canaryHit выше).
 
 // 9a. Метка действительно записана в целевом поле (read-only SQL-счётчик).
 const sourceMissing = [];
@@ -1244,10 +1567,12 @@ const rpcHits = canaryHit(rpcText);
 check("rpc-full-convert-canaries-absent", rpcResponses.length > 0 && rpcHits.length === 0,
   `выход rpc: ответов=${rpcResponses.length}, ok=${rpcOk}, error=${rpcError}, меток=${rpcHits.length}${rpcHits.length > 0 ? ` [${rpcHits.join(",")}]` : ""}`);
 
-// 9e. stderr: наблюдаемые процессы и счётчик меток (пустой stderr — тоже наблюдённый выход).
-const stderrText = stderrCases.join("\n");
-const stderrBytes = Buffer.byteLength(stderrText, "utf8");
-const stderrHits = canaryHit(stderrText);
+// 9e. stderr: каждый процесс сканируется тем же сканером, что и раньше; байты —
+// сумма длин реальных буферов, без байтов-разделителей; пустой stderr допустим.
+// Содержимое потока не печатаем: только число процессов, байты и результат скана.
+await runStderrCaptureControl();
+const stderrHits = stderrCases.flatMap((capture) => canaryHit(capture.text()));
+const stderrBytes = stderrCases.reduce((total, capture) => total + capture.bytes(), 0);
 check("stderr-canaries-absent", stderrCases.length > 0 && stderrHits.length === 0,
   `выход stderr: процессов=${stderrCases.length}, байт=${stderrBytes}, меток=${stderrHits.length}${stderrHits.length > 0 ? ` [${stderrHits.join(",")}]` : ""}`);
 
@@ -1265,6 +1590,24 @@ for (const entry of discoveryResponses) {
     ? `error=${entry.error}`
     : `ok, ключей result=${Object.keys(result ?? {}).length}`;
   console.log(`DISCOVERY ${entry.method}: ${detail}`);
+}
+
+// 9g. Изоляция всех дочерних серверов: каждый получил дом внутри QA-каталога
+// (свежий изолированный либо намеренно пустой профиль авто-кейсов), а не профиль
+// запуска. Пустой изолированный профиль для штатного fallback остаётся в
+// покрытии (profile-gate-unconfirmed).
+check("child-homes-isolated",
+  isolatedHomes.length > 0
+  && isolatedHomes.every((home) => resolve(home).startsWith(resolve(out))
+    && home !== process.env.HOME && home !== process.env.USERPROFILE),
+  `профилей создано: ${isolatedHomes.length}`);
+}
+
+// --- изолированные контрольные сценарии (§1.3, §2.2) ---
+if (controlMode === "stderr-capture") {
+  await runStderrCaptureControl();
+} else if (controlMode === "child-env") {
+  runChildEnvControl();
 }
 
 // --- итог ---

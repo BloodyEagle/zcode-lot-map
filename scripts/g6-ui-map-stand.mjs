@@ -82,6 +82,15 @@ function host() {
     const iso = new Date(Date.now() + offsetSec * 1000).toISOString();
     return { key, kind, station, labelKey, status, startedAt: iso, endedAt: iso, aggregates: { durationMs: 1000 } };
   };
+  // Дочерняя сессия станции «agents» с временем от текущего момента: возраст
+  // события не должен зависеть от фиксированной даты фикстуры. endOffsetSec =
+  // null — терминального времени нет (running).
+  const childNow = (key, status, startOffsetSec, endOffsetSec = null) => ({
+    key, kind: "childSession", station: "agents", labelKey: "tool.agent", status,
+    startedAt: new Date(Date.now() + startOffsetSec * 1000).toISOString(),
+    endedAt: endOffsetSec === null ? null : new Date(Date.now() + endOffsetSec * 1000).toISOString(),
+    aggregates: { durationMs: 1000 },
+  });
   const stationRows = (statusById) =>
     STATIONS.map((id) => ({ id, status: statusById[id] ?? "idle", lastActivityAt: null }));
 
@@ -178,7 +187,10 @@ function host() {
       rowDetails: [...node.querySelectorAll(".events .row .row-detail")].map((el) => el.textContent.trim()),
       ringArc: node.querySelectorAll(".map-ring-arc").length,
       ringArcDasharray: node.querySelector(".map-ring-arc")?.style.getPropertyValue("stroke-dasharray") ?? null,
-      ringLine: [...node.querySelectorAll(".meta-line")].map((el) => el.textContent).find((text) => text.includes("Кольцо") || text.includes("Ring")) ?? null,
+      // Панель с 0.3.4 называет строку «Контекст»/«Context»; «Кольцо»/«Ring» —
+      // старые подписи, оставлены для совместимости со старыми трассами.
+      ringLine: [...node.querySelectorAll(".meta-line")].map((el) => el.textContent)
+        .find((text) => text.includes("Кольцо") || text.includes("Ring") || text.includes("Контекст") || text.includes("Context")) ?? null,
       pulseOut: node.querySelectorAll(".map-pulse--out").length,
       pulseBack: node.querySelectorAll(".map-pulse--back").length,
       pulseError: node.querySelectorAll(".map-pulse--error").length,
@@ -187,6 +199,20 @@ function host() {
       clockPeriods: [...node.querySelectorAll(".map-clock")].map((el) => el.dataset.period),
       counts: [...node.querySelectorAll(".map-node-count")].map((el) => el.textContent),
       alerts: [...node.querySelectorAll(".map-node-alerts")].map((el) => el.textContent),
+      alertStyles: [...node.querySelectorAll(".map-node-alerts")].map((el) => ({
+        text: el.textContent,
+        fill: getComputedStyle(el).fill,
+        stroke: getComputedStyle(el).stroke,
+        strokeWidth: getComputedStyle(el).strokeWidth,
+        fontSize: getComputedStyle(el).fontSize,
+        len: el.getAttribute("data-alert-len"),
+        box: elementViewboxBox(node, el),
+      })),
+      alertBadgeBox: (() => {
+        const badge = node.querySelector(".map-badge--fault");
+        if (badge === null) return null;
+        return { cx: Number(badge.getAttribute("cx")), cy: Number(badge.getAttribute("cy")), r: Number(badge.getAttribute("r")) };
+      })(),
       routeLinks: node.querySelectorAll(".map-route-link").length,
       edgeWidths,
       animated: animatedElements(node),
@@ -307,6 +333,36 @@ function host() {
         classes: group.getAttribute("class") ?? "",
         statusText: group.querySelector(".map-node-status")?.textContent.trim() ?? "",
       })),
+      // Аватары работающих субагентов (орбита станции «Субагенты»).
+      agentAvatars: [...node.querySelectorAll("[data-agent-avatar]")].map((el) => {
+        const computed = getComputedStyle(el);
+        return {
+          key: el.dataset.agentKey,
+          status: el.dataset.agentStatus,
+          index: Number(el.dataset.orbitIndex),
+          count: Number(el.dataset.orbitCount),
+          radius: Number(el.dataset.orbitRadius),
+          size: Number(el.dataset.orbitSize),
+          angle: Number(el.dataset.orbitAngle),
+          x: Number(el.dataset.orbitX),
+          y: Number(el.dataset.orbitY),
+          motion: el.dataset.orbitMotion,
+          expression: el.querySelector(".lm-face")?.dataset.expression ?? null,
+          offsetPath: computed.offsetPath,
+          offsetDistance: computed.offsetDistance,
+          animationName: computed.animationName,
+          animationDuration: computed.animationDuration,
+        };
+      }),
+      agentMotions: [...node.querySelectorAll(".map-agent-orbit__item")].filter(
+        (el) => getComputedStyle(el).animationName.includes("lm-agent-orbit"),
+      ).length,
+      agentBlinkAnimations: [...node.querySelectorAll(".lm-face-lids")].map((el) => getComputedStyle(el).animationName),
+      agentGlanceAnimations: [...node.querySelectorAll(".lm-face-eyes")].map((el) => getComputedStyle(el).animationName),
+      agentCenter: (() => {
+        const ring = node.querySelector('.map-station[data-station="agents"] .map-node-ring');
+        return ring === null ? null : { x: Number(ring.getAttribute("cx")), y: Number(ring.getAttribute("cy")) };
+      })(),
     };
   }
 
@@ -326,6 +382,52 @@ function host() {
       }
     });
     return outside;
+  }
+
+  // Габариты элемента в координатах viewBox: экранный rect приводим обратной
+  // матрицей SVG. getBBox не учитывает CSS motion path (offset-path), поэтому
+  // для аватаров на орбите используем getBoundingClientRect.
+  // Перевод экранного rect в координаты viewBox — один источник для подписей,
+  // аватаров и бейджей.
+  function rectViewboxBox(node, rect) {
+    const svg = node.querySelector(".map-svg");
+    if (svg === null) return null;
+    const ctm = svg.getScreenCTM();
+    if (ctm === null) return null;
+    const inverse = ctm.inverse();
+    const a = new DOMPoint(rect.left, rect.top).matrixTransform(inverse);
+    const b = new DOMPoint(rect.right, rect.bottom).matrixTransform(inverse);
+    return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
+  }
+
+  function elementViewboxBox(node, el) {
+    const svg = node.querySelector(".map-svg");
+    const box = rectViewboxBox(node, el.getBoundingClientRect());
+    if (svg === null || box === null) return null;
+    const parts = (svg.getAttribute("viewBox") ?? "0 0 0 0").split(/\s+/).map(Number);
+    return { ...box, viewboxW: parts[2] ?? 0, viewboxH: parts[3] ?? 0 };
+  }
+
+  // Разрывы между отсортированными углами аваторов: для N равноудалённых это
+  // ровно 360/N. Последний разрыв замыкает окружность.
+  function angleGaps(angles) {
+    const sorted = [...angles].map(Number).sort((a, b) => a - b);
+    const gaps = [];
+    for (let index = 0; index < sorted.length; index += 1) {
+      const next = sorted[(index + 1) % sorted.length];
+      gaps.push(index === sorted.length - 1 ? 360 - sorted[index] + sorted[0] : next - sorted[index]);
+    }
+    return gaps;
+  }
+
+  // Реальные габариты аватаров в координатах viewBox по data-agent-key:
+  // центр bbox обязан лежать на радиусе орбиты от центра станции.
+  function avatarViewboxBoxes(node) {
+    const boxes = new Map();
+    node.querySelectorAll("[data-agent-avatar]").forEach((el) => {
+      boxes.set(el.dataset.agentKey, elementViewboxBox(node, el));
+    });
+    return boxes;
   }
 
   // Число элементов с активной CSS-анимацией (для reduced-motion).
@@ -351,18 +453,10 @@ function host() {
   function labelEdgeOverlaps(node) {
     const svg = node.querySelector(".map-svg");
     if (svg === null) return [];
-    const ctm = svg.getScreenCTM();
-    if (ctm === null) return [];
-    const inverse = ctm.inverse();
-    const toUser = (rect) => {
-      const a = new DOMPoint(rect.left, rect.top).matrixTransform(inverse);
-      const b = new DOMPoint(rect.right, rect.bottom).matrixTransform(inverse);
-      return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
-    };
     const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-    const labels = [...node.querySelectorAll(".map-node-name, .map-node-status")].map((el) =>
-      toUser(el.getBoundingClientRect()),
-    );
+    const labels = [...node.querySelectorAll(".map-node-name, .map-node-status")]
+      .map((el) => rectViewboxBox(node, el.getBoundingClientRect()))
+      .filter((box) => box !== null);
     const pairs = new Set();
     // Связи, исходящие из самой подписанной станции, пересекать её подпись
     // неизбежно (веер выходит из-под узла) — их скрывает обводка фона.
@@ -432,6 +526,25 @@ function host() {
   const assert = (id, ok, detail = "") => {
     results.push({ id, ok, detail });
     log("assert", { id, ok, detail });
+  };
+
+  // Красный счётчик ошибок: текст, длина, шрифт и габариты внутри красного круга.
+  const assertFaultBadge = (prefix, state, expected, tolerance = 0.5) => {
+    const style = state.alertStyles.length === 1 ? state.alertStyles[0] : null;
+    const badge = state.alertBadgeBox;
+    assert(`${prefix}-shown`,
+      state.alertBadges === 1 && JSON.stringify(state.alerts) === JSON.stringify([expected.text]),
+      `alerts=${JSON.stringify(state.alerts)}`);
+    assert(`${prefix}-style`,
+      style !== null && style.text === expected.text && style.len === expected.len
+        && (style.stroke === "none" || style.strokeWidth === "0px") && style.fontSize === expected.fontSize,
+      `style=${JSON.stringify(style)}`);
+    const box = style?.box ?? null;
+    assert(`${prefix}-inside`,
+      badge !== null && box !== null
+        && [[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]]
+          .every(([x, y]) => Math.hypot(x - badge.cx, y - badge.cy) <= badge.r + tolerance),
+      `badge=${JSON.stringify(badge)} box=${JSON.stringify(box)} tol=${String(tolerance)}`);
   };
 
   const reply = (id, snapshot) =>
@@ -575,11 +688,16 @@ function host() {
       "motion-worn-spokes", "motion-route", "motion-clocks", "motion-reduced-motion",
       "motion-orbit", "motion-orbit-reduce", "motion-orbit-narrow",
       "motion-always", "motion-reduce", "feed-newest-first",
-      "live-model-writing", "live-turn-ended", "badge-boundary", "refresh-manual",
+      "live-model-writing", "live-turn-ended", "badge-boundary", "badges-fault-boundary", "refresh-manual",
       "rpc-deny-recover", "rpc-no-response", "rpc-no-response-late", "rpc-no-response-poll",
       "render-icons", "render-badges", "render-curves", "motion-working-hands",
       "time-local-no-z", "events-only-scroll", "model-name-center", "ring-auto-window",
       "feed-action-detail", "map-size-stable", "model-gap-thinking", "agents-running",
+      "agents-orbit-one", "agents-orbit-three", "agents-orbit-cap", "agents-orbit-done",
+      "agents-orbit-disappear", "agents-orbit-toolcall", "agents-orbit-reduce",
+      "agents-orbit-compact", "agents-orbit-narrow", "agents-orbit-wide",
+      "badges-fault-two", "badges-fault-three",
+      "badges-fault-two-digits", "badges-fault-three-digits",
     ].includes(caseName)) {
       await finish("SKIP", `unknown case ${caseName}`);
       return;
@@ -1585,6 +1703,111 @@ function host() {
         `badge=${String(badgeIndex)} text=${String(textIndex)}`);
       assert("render-badges-fault", state.alertBadges === 1 && state.alerts.includes("1"),
         `alerts=${JSON.stringify(state.alerts)}`);
+      assert("render-badges-alert-style", (() => {
+        const styles = state.alertStyles;
+        if (styles.length !== 1) return false;
+        const style = styles[0];
+        const badge = doc().querySelector(".map-badge--fault");
+        const failFill = badge === null ? null : getComputedStyle(badge).fill;
+        return style.text === "1" && style.len === "1"
+          && (style.stroke === "none" || style.strokeWidth === "0px")
+          && style.fontSize === "10px"
+          && (failFill === null || style.fill !== failFill);
+      })(), `alertStyles=${JSON.stringify(state.alertStyles)}`);
+      assert("render-badges-alert-inside", (() => {
+        const badge = state.alertBadgeBox;
+        const box = state.alertStyles.length === 1 ? state.alertStyles[0].box : null;
+        if (badge === null || box === null) return false;
+        const tol = 0.5;
+        return [
+          [box.x, box.y],
+          [box.x + box.w, box.y],
+          [box.x, box.y + box.h],
+          [box.x + box.w, box.y + box.h],
+        ].every(([x, y]) => Math.hypot(x - badge.cx, y - badge.cy) <= badge.r + tol);
+      })(), `badge=${JSON.stringify(state.alertBadgeBox)} box=${JSON.stringify(state.alertStyles[0]?.box ?? null)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "badges-fault-boundary") {
+      // Граница хода для красного счётчика: новый userMessage снимает старый
+      // бейдж. lastYouAt и семантику счётчика здесь не трогаем.
+      const rev1 = snap({
+        epoch: "synthetic-badges-boundary", revision: 1,
+        events: [
+          ev("k-you-1", "you", "station.you", "userMessage", "done", 1),
+          ev("k-shell-err", "shell", "tool.bash", "toolCall", "error", 2),
+        ],
+      });
+      plan = [rev1];
+      send(first.id, rev1);
+      const bad = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.binding === "epoch=synthetic-badges-boundary rev=1" ? s : null;
+      }, "бейдж после ошибки");
+      assert("badges-fault-boundary-shown", bad.alertBadges === 1 && JSON.stringify(bad.alerts) === JSON.stringify(["1"]),
+        `alerts=${JSON.stringify(bad.alerts)}`);
+      const rev2 = snap({
+        epoch: "synthetic-badges-boundary", revision: 2,
+        events: [...rev1.events, ev("k-you-2", "you", "station.you", "userMessage", "done", 3)],
+      });
+      plan = [rev2];
+      const clean = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.binding === "epoch=synthetic-badges-boundary rev=2" && s.alerts.length === 0 ? s : null;
+      }, "новый userMessage снимает бейдж");
+      assert("badges-fault-boundary-reset", clean.alertBadges === 0 && clean.alerts.length === 0,
+        `alerts=${JSON.stringify(clean.alerts)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    // Красный счётчик: userMessage, затем N ошибок. Одна цифра — 10px,
+    // две — 8.5px, три — 7px (data-alert-len = длина строки числа).
+    const faultBadgeCase = async (count) => {
+      // Время — от текущего момента с шагом в секунду: при >60 событиях минуты
+      // ev() заворачиваются на 0–59 и часть ошибок оказалась бы «до» границы.
+      const events = [evNow("k-you-fault", "you", "station.you", "userMessage", "done", 0)];
+      for (let index = 0; index < count; index += 1) {
+        events.push(evNow(`k-shell-err-${String(index)}`, "shell", "tool.bash", "toolCall", "error", index + 1));
+      }
+      const epoch = `synthetic-badges-fault-${String(count)}`;
+      const rev = snap({ epoch, revision: 1, events });
+      plan = [rev];
+      send(first.id, rev);
+      return waitFor(() => {
+        const state = boardState();
+        return state.ready && state.binding === `epoch=${epoch} rev=1` && state.alertBadges === 1 ? state : null;
+      }, `бейдж с ${String(count)} ошибками`);
+    };
+
+    if (caseName === "badges-fault-two") {
+      const state = await faultBadgeCase(2);
+      assertFaultBadge("badges-fault-two", state, { text: "2", len: "1", fontSize: "10px" });
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "badges-fault-three") {
+      const state = await faultBadgeCase(3);
+      assertFaultBadge("badges-fault-three", state, { text: "3", len: "1", fontSize: "10px" });
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "badges-fault-two-digits") {
+      const state = await faultBadgeCase(12);
+      assertFaultBadge("badges-fault-two-digits", state, { text: "12", len: "2", fontSize: "8.5px" });
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "badges-fault-three-digits") {
+      const state = await faultBadgeCase(123);
+      // 7px — самый крупный трёхзначный вариант: эмм-бокс цифр чуть шире круга
+      // (угол ~8.3 против r=7.5), поэтому допуск 1px; сами глифы меньше бокса.
+      assertFaultBadge("badges-fault-three-digits", state, { text: "123", len: "3", fontSize: "7px" }, 1);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -1877,6 +2100,463 @@ function host() {
         `узел=${String(agentNode?.statusText)} строка=${String(rowStatusText)}`);
       assert("agents-now-line", (state.nowLine ?? "").includes(`${AGENTS_LABEL} (1)`),
         `now=${String(state.nowLine)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-wide") {
+      // Широкая компоновка (w=700): радиус 31 и размер 14 ни разу не проверялись
+      // (one/three шли на 405/700 с другими раскладками).
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-wide", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [childNow("k-agent-wide", "running", -60)],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 1 ? boardState() : null),
+        "один аватар в широкой компоновке",
+      );
+      const avatar = state.agentAvatars[0];
+      assert("orbit-wide-layout", state.layout === "wide", `layout=${String(state.layout)}`);
+      assert("orbit-wide-count", state.agentAvatars.length === 1, `avatars=${String(state.agentAvatars.length)}`);
+      assert("orbit-wide-radius-size", avatar.radius === 31 && avatar.size === 14,
+        `radius=${String(avatar.radius)} size=${String(avatar.size)}`);
+      assert("orbit-wide-offset-path",
+        typeof avatar.offsetPath === "string" && avatar.offsetPath !== "none" && avatar.offsetPath.startsWith("path("),
+        `offsetPath=${String(avatar.offsetPath)}`);
+      const wideBoxes = avatarViewboxBoxes(doc());
+      const wideBox = wideBoxes.get(avatar.key) ?? null;
+      assert("orbit-wide-on-radius-box",
+        state.agentCenter !== null && wideBox !== null
+          && Math.abs(Math.hypot(wideBox.x + wideBox.w / 2 - state.agentCenter.x, wideBox.y + wideBox.h / 2 - state.agentCenter.y) - avatar.radius) <= 0.5,
+        `center=${JSON.stringify(state.agentCenter)} box=${JSON.stringify(wideBox)} radius=${String(avatar.radius)}`);
+      assert("orbit-wide-duration", avatar.animationDuration === "12s",
+        `animationDuration=${String(avatar.animationDuration)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-one") {
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-one", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [childNow("k-agent-1", "running", -60)],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 1 ? boardState() : null),
+        "один аватар на орбите",
+      );
+      const avatar = state.agentAvatars[0];
+      assert("orbit-one-count", state.agentAvatars.length === 1, `avatars=${String(state.agentAvatars.length)}`);
+      assert("orbit-one-index-count", avatar.index === 0 && avatar.count === 1,
+        `index=${String(avatar.index)} count=${String(avatar.count)}`);
+      assert("orbit-one-status-expression", avatar.status === "running" && avatar.expression === "pill",
+        `status=${String(avatar.status)} expression=${String(avatar.expression)}`);
+      assert("orbit-one-motion", avatar.motion === "css", `motion=${String(avatar.motion)}`);
+      assert("orbit-one-css-motion", state.agentMotions === 1, `agentMotions=${String(state.agentMotions)}`);
+      assert("orbit-one-duration", avatar.animationDuration === "12s",
+        `animationDuration=${String(avatar.animationDuration)}`);
+      assert("orbit-one-angle-range", avatar.angle >= 0 && avatar.angle < 360, `angle=${String(avatar.angle)}`);
+      assert("orbit-one-inside-station",
+        doc().querySelector('.map-station[data-station="agents"] [data-agent-avatar]') !== null,
+        "аватар вне g[data-station=agents]");
+      assert("orbit-one-blink",
+        state.agentBlinkAnimations.length === 1 && state.agentBlinkAnimations[0].includes("lm-face-blink"),
+        `blink=${JSON.stringify(state.agentBlinkAnimations)}`);
+      assert("orbit-one-glance",
+        state.agentGlanceAnimations.length === 1 && state.agentGlanceAnimations[0].includes("lm-face-glance"),
+        `glance=${JSON.stringify(state.agentGlanceAnimations)}`);
+      assert("orbit-one-offset-path",
+        typeof avatar.offsetPath === "string" && avatar.offsetPath !== "none" && avatar.offsetPath.startsWith("path("),
+        `offsetPath=${String(avatar.offsetPath)}`);
+      const oneBoxes = avatarViewboxBoxes(doc());
+      const oneBox = oneBoxes.get(avatar.key) ?? null;
+      assert("orbit-one-on-radius-box",
+        state.agentCenter !== null && oneBox !== null
+        && Math.abs(Math.hypot(oneBox.x + oneBox.w / 2 - state.agentCenter.x, oneBox.y + oneBox.h / 2 - state.agentCenter.y) - avatar.radius) <= 0.5,
+        `center=${JSON.stringify(state.agentCenter)} box=${JSON.stringify(oneBox)} radius=${String(avatar.radius)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-three") {
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-three", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [
+          childNow("k-agent-a", "running", -180),
+          childNow("k-agent-b", "running", -120),
+          childNow("k-agent-c", "running", -60),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 3 ? boardState() : null),
+        "три аватара на орбите",
+      );
+      const avatars = state.agentAvatars;
+      assert("orbit-three-count", avatars.length === 3, `avatars=${String(avatars.length)}`);
+      assert("orbit-three-indices", avatars.map((entry) => entry.index).join(",") === "0,1,2",
+        `indices=${avatars.map((entry) => entry.index).join(",")}`);
+      assert("orbit-three-count-field", avatars.every((entry) => entry.count === 3),
+        `counts=${avatars.map((entry) => entry.count).join(",")}`);
+      const gaps = angleGaps(avatars.map((entry) => entry.angle));
+      assert("orbit-three-120", gaps.length === 3 && gaps.every((gap) => Math.abs(gap - 120) <= 0.2),
+        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")}`);
+      assert("orbit-three-motions", state.agentMotions === 3, `agentMotions=${String(state.agentMotions)}`);
+      assert("orbit-three-duration",
+        avatars.every((entry) => entry.animationDuration === "12s"),
+        `durations=${JSON.stringify(avatars.map((entry) => entry.animationDuration))}`);
+      assert("orbit-three-status-expression",
+        avatars.every((entry) => entry.status === "running" && entry.expression === "pill"),
+        `statuses=${avatars.map((entry) => entry.status).join(",")} expressions=${avatars.map((entry) => entry.expression).join(",")}`);
+      assert("orbit-three-offset-path",
+        avatars.every((entry) => typeof entry.offsetPath === "string" && entry.offsetPath !== "none" && entry.offsetPath.startsWith("path(")),
+        `offsetPaths=${JSON.stringify(avatars.map((entry) => entry.offsetPath))}`);
+      const threeBoxes = avatarViewboxBoxes(doc());
+      assert("orbit-three-on-radius-box",
+        state.agentCenter !== null && avatars.every((entry) => {
+          const box = threeBoxes.get(entry.key) ?? null;
+          return box !== null
+            && Math.abs(Math.hypot(box.x + box.w / 2 - state.agentCenter.x, box.y + box.h / 2 - state.agentCenter.y) - entry.radius) <= 0.5;
+        }),
+        `center=${JSON.stringify(state.agentCenter)} boxes=${JSON.stringify([...threeBoxes.entries()])} radii=${avatars.map((entry) => entry.radius).join(",")}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-cap") {
+      const events = [];
+      for (let index = 0; index < 10; index += 1) {
+        events.push(childNow(`k-agent-${String(index)}`, "running", -300 + index * 10));
+      }
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-cap", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events,
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 8 ? boardState() : null),
+        "восемь аватаров (лимит)",
+      );
+      const avatars = state.agentAvatars;
+      assert("orbit-cap-count", avatars.length === 8, `avatars=${String(avatars.length)}`);
+      assert("orbit-cap-count-field", avatars.every((entry) => entry.count === 8),
+        `counts=${avatars.map((entry) => entry.count).join(",")}`);
+      assert("orbit-cap-station-badge", state.counts.includes("×10"),
+        `counts=${JSON.stringify(state.counts)}`);
+      // Лимит 8 — это 8 самых новых: k-agent-0/1 старше и не должны попасть.
+      assert("orbit-cap-newest-keys",
+        avatars.map((entry) => entry.key).join(",") === "k-agent-2,k-agent-3,k-agent-4,k-agent-5,k-agent-6,k-agent-7,k-agent-8,k-agent-9",
+        `keys=${JSON.stringify(avatars.map((entry) => entry.key))}`);
+      const gaps = angleGaps(avatars.map((entry) => entry.angle));
+      assert("orbit-cap-45", gaps.length === 8 && gaps.every((gap) => Math.abs(gap - 45) <= 0.2),
+        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")}`);
+      const capBoxes = avatarViewboxBoxes(doc());
+      assert("orbit-cap-on-radius-box", state.agentCenter !== null && avatars.every((entry) => {
+        const box = capBoxes.get(entry.key) ?? null;
+        return box !== null
+          && Math.abs(Math.hypot(box.x + box.w / 2 - state.agentCenter.x, box.y + box.h / 2 - state.agentCenter.y) - entry.radius) <= 0.5;
+      }), `center=${JSON.stringify(state.agentCenter)} boxes=${JSON.stringify([...capBoxes.entries()])} radii=${avatars.map((entry) => entry.radius).join(",")}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-done") {
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-done", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [
+          childNow("k-agent-done", "done", -120, -30),
+          childNow("k-agent-unknown", "unknown", -90),
+          childNow("k-agent-running", "running", -60),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 1 ? boardState() : null),
+        "только running-аватар",
+      );
+      const keys = state.agentAvatars.map((entry) => entry.key);
+      assert("orbit-done-single", state.agentAvatars.length === 1, `avatars=${String(state.agentAvatars.length)}`);
+      assert("orbit-done-only-running", keys.length === 1 && keys[0] === "k-agent-running",
+        `keys=${JSON.stringify(keys)}`);
+      assert("orbit-done-no-terminal",
+        state.agentAvatars.every((entry) => entry.status === "running"),
+        `statuses=${JSON.stringify(state.agentAvatars.map((entry) => entry.status))}`);
+      const agentNode = state.stationNodes.find((entry) => entry.station === "agents");
+      assert("orbit-done-station-running",
+        agentNode !== undefined && agentNode.classes.split(/\s+/).includes("st-running"),
+        `classes=${String(agentNode?.classes)}`);
+      const doneBoxes = avatarViewboxBoxes(doc());
+      const doneBox = doneBoxes.get(state.agentAvatars[0].key) ?? null;
+      assert("orbit-done-on-radius-box",
+        state.agentCenter !== null && doneBox !== null
+          && Math.abs(Math.hypot(doneBox.x + doneBox.w / 2 - state.agentCenter.x, doneBox.y + doneBox.h / 2 - state.agentCenter.y) - state.agentAvatars[0].radius) <= 0.5,
+        `center=${JSON.stringify(state.agentCenter)} box=${JSON.stringify(doneBox)} radius=${String(state.agentAvatars[0].radius)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-disappear") {
+      const startedIso = new Date(Date.now() - 60_000).toISOString();
+      const endedIso = new Date(Date.now() - 5_000).toISOString();
+      const makeEvent = (status) => ({
+        key: "k-agent-gone", kind: "childSession", station: "agents", labelKey: "tool.agent",
+        status, startedAt: startedIso, endedAt: status === "running" ? null : endedIso,
+        aggregates: { durationMs: 1000 },
+      });
+      const step = (revision, status) => snap({
+        epoch: "synthetic-agents-disappear", revision,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: status === null ? [] : [makeEvent(status)],
+      });
+      const rev1 = step(1, "running");
+      plan = [rev1];
+      send(first.id, rev1);
+      const running = await waitFor(
+        () => (boardState().ready && boardState().binding === "epoch=synthetic-agents-disappear rev=1"
+          && boardState().agentAvatars.length === 1 ? boardState() : null),
+        "шаг 1: running",
+      );
+      assert("orbit-disappear-running", running.agentAvatars.length === 1 && running.agentMotions === 1,
+        `avatars=${String(running.agentAvatars.length)} motions=${String(running.agentMotions)}`);
+      const expectGone = async (revision, status, label, stationClass) => {
+        plan = [step(revision, status)];
+        const state = await waitFor(
+          () => (boardState().ready && boardState().binding === `epoch=synthetic-agents-disappear rev=${String(revision)}`
+            && boardState().agentAvatars.length === 0 ? boardState() : null),
+          `шаг ${String(revision)}: ${label}`,
+        );
+        assert(`orbit-disappear-${label}-avatars`, state.agentAvatars.length === 0,
+          `avatars=${String(state.agentAvatars.length)}`);
+        assert(`orbit-disappear-${label}-motions`, state.agentMotions === 0,
+          `agentMotions=${String(state.agentMotions)}`);
+        assert(`orbit-disappear-${label}-group-removed`,
+          doc().querySelector(".map-agent-orbit") === null,
+          "старая группа .map-agent-orbit осталась в DOM");
+        const agentNode = state.stationNodes.find((entry) => entry.station === "agents");
+        assert(`orbit-disappear-${label}-station`,
+          agentNode !== undefined && agentNode.classes.split(/\s+/).includes(stationClass),
+          `classes=${String(agentNode?.classes)} status=${String(agentNode?.statusText)}`);
+      };
+      // ?step=N останавливает сценарий на терминальном шаге N (кадры done/error/
+      // unknown); без параметра сценарий идёт до конца, как раньше.
+      const stopAt = Number(params.get("step") ?? "0");
+      await expectGone(2, "done", "done", "st-done");
+      if (stopAt === 2) { await finish(results.every((row) => row.ok) ? "PASS" : "FAIL"); return; }
+      await expectGone(3, "error", "error", "st-error");
+      if (stopAt === 3) { await finish(results.every((row) => row.ok) ? "PASS" : "FAIL"); return; }
+      await expectGone(4, "unknown", "unknown", "st-unknown");
+      if (stopAt === 4) { await finish(results.every((row) => row.ok) ? "PASS" : "FAIL"); return; }
+      await expectGone(5, null, "removed", "st-active");
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-toolcall") {
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-toolcall", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [ev("k-agents-tool", "agents", "tool.agent", "toolCall", "running", 3)],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().feedKeys.includes("k-agents-tool") ? boardState() : null),
+        "toolCall на станции agents",
+      );
+      assert("orbit-toolcall-no-avatars", state.agentAvatars.length === 0,
+        `avatars=${String(state.agentAvatars.length)}`);
+      assert("orbit-toolcall-no-motions", state.agentMotions === 0,
+        `agentMotions=${String(state.agentMotions)}`);
+      assert("orbit-toolcall-no-group", doc().querySelector(".map-agent-orbit") === null,
+        "группа орбиты создана для toolCall");
+      const agentNode = state.stationNodes.find((entry) => entry.station === "agents");
+      assert("orbit-toolcall-station-present",
+        agentNode !== undefined && agentNode.classes.split(/\s+/).includes("st-running"),
+        `classes=${String(agentNode?.classes)}`);
+      // Лента фиксируется до и после паузы: toolCall не должен ни менять её
+      // состав, ни порождать новое событие/аватар.
+      const feedBefore = {
+        keys: state.feedKeys.slice(),
+        stations: state.feedRowStations.slice(),
+        details: state.rowDetails.slice(),
+        rows: state.feedRows,
+      };
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const after = boardState();
+      assert("orbit-toolcall-feed-unchanged",
+        JSON.stringify(after.feedKeys) === JSON.stringify(feedBefore.keys)
+          && JSON.stringify(after.feedRowStations) === JSON.stringify(feedBefore.stations)
+          && JSON.stringify(after.rowDetails) === JSON.stringify(feedBefore.details),
+        `до=${JSON.stringify(feedBefore)} после=${JSON.stringify({ keys: after.feedKeys, stations: after.feedRowStations, details: after.rowDetails })}`);
+      assert("orbit-toolcall-no-new-event",
+        after.feedRows === feedBefore.rows && after.feedKeys.length === feedBefore.keys.length,
+        `rows ${String(feedBefore.rows)}→${String(after.feedRows)} keys ${feedBefore.keys.length}→${after.feedKeys.length}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-reduce") {
+      // Reduce обязан быть принудительно включён через ?motion=reduce: иначе
+      // панель рисует CSS-режим и сценарий молча проверял бы не то состояние.
+      if (params.get("motion") !== "reduce") {
+        assert("orbit-reduce-forced", false,
+          `case запущен с motion=${String(params.get("motion"))}, а нужен motion=reduce`);
+        await finish("FAIL", "case запущен не с motion=reduce");
+        return;
+      }
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-reduce", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [
+          childNow("k-agent-a", "running", -180),
+          childNow("k-agent-b", "running", -120),
+          childNow("k-agent-c", "running", -60),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 3 ? boardState() : null),
+        "три аватара при reduce",
+      );
+      const avatars = state.agentAvatars;
+      const center = state.agentCenter;
+      if (!avatars.every((entry) => entry.motion === "static")) {
+        assert("orbit-reduce-static-guard", false,
+          `data-orbit-motion не static: ${avatars.map((entry) => entry.motion).join(",")}`);
+        await finish("FAIL", "reduce не применён к аватарам");
+        return;
+      }
+      assert("orbit-reduce-count", avatars.length === 3, `avatars=${String(avatars.length)}`);
+      assert("orbit-reduce-static", avatars.every((entry) => entry.motion === "static"),
+        `motions=${avatars.map((entry) => entry.motion).join(",")}`);
+      assert("orbit-reduce-no-css-motion", state.agentMotions === 0, `agentMotions=${String(state.agentMotions)}`);
+      assert("orbit-reduce-no-animation-name",
+        avatars.every((entry) => entry.animationName === "none"),
+        `names=${JSON.stringify(avatars.map((entry) => entry.animationName))}`);
+      assert("orbit-reduce-no-blink",
+        state.agentBlinkAnimations.length === 3 && state.agentBlinkAnimations.every((name) => name === "none"),
+        `blink=${JSON.stringify(state.agentBlinkAnimations)}`);
+      assert("orbit-reduce-no-glance",
+        state.agentGlanceAnimations.length === 3 && state.agentGlanceAnimations.every((name) => name === "none"),
+        `glance=${JSON.stringify(state.agentGlanceAnimations)}`);
+      assert("orbit-reduce-no-animated", state.animated === 0, `animated=${String(state.animated)}`);
+      assert("orbit-reduce-no-smil", state.smil === 0, `smil=${String(state.smil)}`);
+      const gaps = angleGaps(avatars.map((entry) => entry.angle));
+      assert("orbit-reduce-120", gaps.length === 3 && gaps.every((gap) => Math.abs(gap - 120) <= 0.2),
+        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")}`);
+      const angleSet = [...new Set(avatars.map((entry) => entry.angle))].sort((a, b) => a - b);
+      assert("orbit-reduce-angle-set",
+        angleSet.length === 3 && angleSet.every((angle, index) => Math.abs(angle - [0, 120, 240][index]) <= 0.2),
+        `angles=${JSON.stringify(angleSet)}`);
+      assert("orbit-reduce-on-radius", center !== null && avatars.every((entry) =>
+        Math.abs(Math.hypot(entry.x - center.x, entry.y - center.y) - entry.radius) <= 0.5),
+        `center=${JSON.stringify(center)} radii=${avatars.map((entry) => `${String(entry.x)},${String(entry.y)}→${String(entry.radius)}`).join(" ")}`);
+      const reduceBoxes = avatarViewboxBoxes(doc());
+      assert("orbit-reduce-on-radius-box", center !== null && avatars.every((entry) => {
+        const box = reduceBoxes.get(entry.key) ?? null;
+        return box !== null
+          && Math.abs(Math.hypot(box.x + box.w / 2 - center.x, box.y + box.h / 2 - center.y) - entry.radius) <= 0.5;
+      }), `center=${JSON.stringify(center)} boxes=${JSON.stringify([...reduceBoxes.entries()])} radii=${avatars.map((entry) => entry.radius).join(",")}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-compact") {
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-compact", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [
+          childNow("k-agent-a", "running", -120),
+          childNow("k-agent-b", "running", -60),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 2 ? boardState() : null),
+        "два аватара в compact",
+      );
+      const avatars = state.agentAvatars;
+      assert("orbit-compact-layout", state.layout === "compact", `layout=${String(state.layout)}`);
+      assert("orbit-compact-count", avatars.length === 2, `avatars=${String(avatars.length)}`);
+      assert("orbit-compact-radius-size",
+        avatars.every((entry) => entry.radius === 24 && entry.size === 10),
+        `radius/size=${avatars.map((entry) => `${String(entry.radius)}/${String(entry.size)}`).join(",")}`);
+      const center = state.agentCenter;
+      const gaps = angleGaps(avatars.map((entry) => entry.angle));
+      assert("orbit-compact-equidistant",
+        center !== null && gaps.length === 2 && gaps.every((gap) => Math.abs(gap - 180) <= 0.2)
+          && avatars.every((entry) => Math.abs(Math.hypot(entry.x - center.x, entry.y - center.y) - entry.radius) <= 0.5),
+        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")} center=${JSON.stringify(center)}`);
+      const boxesMap = avatarViewboxBoxes(doc());
+      const boxes = [...boxesMap.values()];
+      assert("orbit-compact-inside-viewbox", boxes.length === 2 && boxes.every((box) => box !== null
+        && box.x >= -0.5 && box.y >= -0.5
+        && box.x + box.w <= box.viewboxW + 0.5 && box.y + box.h <= box.viewboxH + 0.5),
+        `boxes=${JSON.stringify(boxes)}`);
+      assert("orbit-compact-on-radius-box", center !== null && avatars.every((entry) => {
+        const box = boxesMap.get(entry.key) ?? null;
+        return box !== null
+          && Math.abs(Math.hypot(box.x + box.w / 2 - center.x, box.y + box.h / 2 - center.y) - entry.radius) <= 0.5;
+      }), `center=${JSON.stringify(center)} boxes=${JSON.stringify([...boxesMap.entries()])} radii=${avatars.map((entry) => entry.radius).join(",")}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-narrow") {
+      const rev = snap({
+        epoch: "synthetic-agents-orbit-narrow", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [
+          childNow("k-agent-a", "running", -120),
+          childNow("k-agent-b", "running", -60),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 2 ? boardState() : null),
+        "два аватара в narrow",
+      );
+      const avatars = state.agentAvatars;
+      assert("orbit-narrow-layout", state.layout === "narrow", `layout=${String(state.layout)}`);
+      assert("orbit-narrow-count", avatars.length === 2, `avatars=${String(avatars.length)}`);
+      assert("orbit-narrow-radius-size",
+        avatars.every((entry) => entry.radius === 27 && entry.size === 10),
+        `radius/size=${avatars.map((entry) => `${String(entry.radius)}/${String(entry.size)}`).join(",")}`);
+      const center = state.agentCenter;
+      const gaps = angleGaps(avatars.map((entry) => entry.angle));
+      assert("orbit-narrow-equidistant",
+        center !== null && gaps.length === 2 && gaps.every((gap) => Math.abs(gap - 180) <= 0.2)
+          && avatars.every((entry) => Math.abs(Math.hypot(entry.x - center.x, entry.y - center.y) - entry.radius) <= 0.5),
+        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")} center=${JSON.stringify(center)}`);
+      const boxesMap = avatarViewboxBoxes(doc());
+      const boxes = [...boxesMap.values()];
+      assert("orbit-narrow-inside-viewbox", boxes.length === 2 && boxes.every((box) => box !== null
+        && box.x >= -0.5 && box.y >= -0.5
+        && box.x + box.w <= box.viewboxW + 0.5 && box.y + box.h <= box.viewboxH + 0.5),
+        `boxes=${JSON.stringify(boxes)}`);
+      assert("orbit-narrow-on-radius-box", center !== null && avatars.every((entry) => {
+        const box = boxesMap.get(entry.key) ?? null;
+        return box !== null
+          && Math.abs(Math.hypot(box.x + box.w / 2 - center.x, box.y + box.h / 2 - center.y) - entry.radius) <= 0.5;
+      }), `center=${JSON.stringify(center)} boxes=${JSON.stringify([...boxesMap.entries()])} radii=${avatars.map((entry) => entry.radius).join(",")}`);
+      const agentNode = state.stationNodes.find((entry) => entry.station === "agents");
+      assert("orbit-narrow-labels-present",
+        agentNode !== undefined && agentNode.statusText.length > 0 && state.labelsInsideViewbox.length === 0,
+        `status=${String(agentNode?.statusText)} outside=${JSON.stringify(state.labelsInsideViewbox)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }

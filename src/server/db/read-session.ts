@@ -278,9 +278,18 @@ export function readSessionData(
 
     // 5. Кольцо — необязательное: последний завершённый основной запрос.
     //    Читаются input_tokens и model_id (только для подписи центра и окна
-    //    контекста); provider_id/mode не читаются.
+    //    контекста); provider_id/mode не читаются. Guard требует все колонки,
+    //    используемые SQL (query_source/status/started_at/input_tokens); без
+    //    любой из них кандидат пропускается, а снимок не ломается. model_id —
+    //    необязателен.
     let ringCandidate: RingCandidate | null = null;
-    if (optional["model_usage.session_id"]) {
+    if (
+      optional["model_usage.session_id"] &&
+      optional["model_usage.query_source"] &&
+      optional["model_usage.status"] &&
+      optional["model_usage.started_at"] &&
+      optional["model_usage.input_tokens"]
+    ) {
       const modelExpr = optional["model_usage.model_id"] ? "model_id" : "NULL";
       const ringRow = db
         .prepare(
@@ -309,11 +318,18 @@ export function readSessionData(
       optional["model_usage.completed_at"]
     ) {
       const modelExpr = optional["model_usage.model_id"] ? "model_id" : "NULL";
+      // Служебные источники (session_title, compact и новые) не считаются
+      // работой модели: при наличии колонки отсекаем query_source = 'main_turn'
+      // в SQL до сортировки и LIMIT 1, чтобы более свежий служебный запрос не
+      // вытеснил настоящий открытый. Без колонки — прежняя эвристика выбора.
+      const sourceFilter = optional["model_usage.query_source"]
+        ? " AND query_source = 'main_turn'"
+        : "";
       const openRow = db
         .prepare(
           `SELECT status, started_at, ${modelExpr} AS model_id
            FROM model_usage
-           WHERE session_id = ? AND completed_at IS NULL
+           WHERE session_id = ? AND completed_at IS NULL${sourceFilter}
            ORDER BY started_at DESC LIMIT 1`,
         )
         .get(sessionId) as Row | undefined;

@@ -1,5 +1,7 @@
 import { STATION_ORDER } from "../../contracts/board-snapshot";
 import type { BoardSnapshotV1, EventStatus, StationId, StationStatus } from "../../contracts/board-snapshot";
+import { createAgentOrbit } from "./agent-orbit";
+import { svgEl } from "./svg-util";
 
 /**
  * Геометрия и отрисовка карты станций. Модуль ничего не знает о RPC, опросе и
@@ -13,8 +15,6 @@ import type { BoardSnapshotV1, EventStatus, StationId, StationStatus } from "../
  * по фактической ширине окна в момент рендера; узкая компоновка рисуется в
  * масштабе 1:1 (ширина viewBox = окну).
  */
-
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Ширина окна, начиная с которой используется широкая компоновка. */
 export const WIDE_BREAKPOINT_PX = 640;
@@ -254,16 +254,6 @@ export interface MapRenderOptions {
   readonly ringFraction: number | null;
 }
 
-function setAttrs(node: SVGElement, attrs: Readonly<Record<string, string>>): void {
-  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
-}
-
-function svgEl(tag: string, attrs: Readonly<Record<string, string>>): SVGElement {
-  const node = document.createElementNS(SVG_NS, tag) as SVGElement;
-  setAttrs(node, attrs);
-  return node;
-}
-
 /** Прямая связь между двумя узлами. */
 function straightPath(from: Point, to: Point): string {
   return `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
@@ -452,13 +442,12 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
         ? `0 0 ${String(COMPACT_VIEWBOX.width)} ${String(COMPACT_VIEWBOX.height)}`
         : `0 0 ${String(width)} ${String(narrowHeight())}`;
 
-  const svg = document.createElementNS(SVG_NS, "svg") as SVGSVGElement;
-  setAttrs(svg, {
+  const svg = svgEl("svg", {
     class: `map-svg map-svg--${layout}`,
     viewBox,
     role: "img",
     "aria-label": strings.mapLabel,
-  });
+  }) as SVGSVGElement;
 
   if (layout === "wide" || layout === "compact") {
     // Контуры вокруг сердцевины: пунктирные эллипсы, как на исходной карте.
@@ -1022,8 +1011,25 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
         y: String(round1(position.y - nodeRadius * 0.74 + 3.1)),
         "text-anchor": "middle",
       });
-      alert.textContent = String(alertCount[id]);
+      const alertLabel = String(alertCount[id]);
+      alert.textContent = alertLabel;
+      alert.setAttribute("data-alert-len", String(alertLabel.length));
       group.append(alert);
+    }
+
+    // Аватары работающих субагентов: только станция «agents», только текущие
+    // running-события childSession. Орбита идёт после бейджей и до подписей,
+    // чтобы подпись оставалась сверху.
+    if (id === "agents") {
+      const orbit = createAgentOrbit({
+        events: snapshot.events,
+        center: position,
+        orbitRadius: nodeRadius + 9,
+        avatarSize: layout === "wide" ? 14 : 10,
+        nowMs,
+        reducedMotion,
+      });
+      if (orbit !== null) group.append(orbit);
     }
 
     // Подписи: в широкой компоновке станции подписаны под узлом (как в

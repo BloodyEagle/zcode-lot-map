@@ -4,7 +4,7 @@
     {
       "name": "lot-map",
       "source": "./lot-map",
-      "version": "0.3.4",
+      "version": "0.3.5",
       "displayName": "lot-map",
       "description": "Metadata of the current chat next to the chat. Graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
       "displayName_i18n": { "ru": "lot-map" },

@@ -257,6 +257,34 @@ function epochOfTime(time: string | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+type ClassifiedChild = {
+  readonly status: EventStatus;
+  readonly endedAt: string | null;
+  /** Терминальный исход: ребёнок больше не считается незавершённым. */
+  readonly terminal: boolean;
+};
+
+/**
+ * Общая классификация исхода дочерней сессии (live-статусы): одна и та же для
+ * события `childSession` и для проверки незавершённого ребёнка в `modelGapEvent`.
+ * `completed` и `interrupted` → `done`; `error` → `error`; для всех трёх
+ * `endedAt` = нормализованное `time_updated`. `NULL` и незнакомые значения
+ * сохраняют прежнее окно: свежее время в пределах 30 минут → `running`, старое
+ * или из будущего → `unknown`; в обоих случаях `endedAt: null`.
+ */
+function classifyChild(child: SessionWindowData["children"][number], nowMs: number): ClassifiedChild {
+  const outcome = child.lastOutcome;
+  if (outcome === "completed" || outcome === "interrupted") {
+    return { status: "done", endedAt: normalizeEpochMs(child.timeUpdated), terminal: true };
+  }
+  if (outcome === "error") {
+    return { status: "error", endedAt: normalizeEpochMs(child.timeUpdated), terminal: true };
+  }
+  const touched = Math.max(child.timeCreated ?? 0, child.timeUpdated ?? 0);
+  const fresh = touched <= nowMs && nowMs - touched <= CHILD_ACTIVE_WINDOW_MS;
+  return { status: fresh ? "running" : "unknown", endedAt: null, terminal: false };
+}
+
 /**
  * Эвристика «модель между шагами» (0.3.4). Возвращает событие-заполнитель
  * `modelTurn running` или null. Правила:
@@ -264,12 +292,14 @@ function epochOfTime(time: string | null): number | null {
  *       assistant-сообщения (или assistant-сообщений ещё нет); триггер — его время.
  *  R2 — после начала последнего assistant-сообщения инструмент или дочерняя
  *       сессия завершились подтверждённым `done` с `endedAt`; триггер — время
- *       завершения (вызов «Вы» не триггер).
+ *       завершения (вызов «Вы» не триггер; от ребёнка — только `completed`,
+ *       остановка или ошибка сами по себе не создают триггер).
  * Берётся самый свежий подходящий триггер текущего хода; будущее, отсутствующее
  * время и истёкшее окно пропускаются. Заполнитель подавляется, пока идёт
- * инструмент текущего хода, не завершена его дочерняя сессия или ожидает ответа
- * более поздний AskUserQuestion. Новый шаг модели сдвигает начало последнего
- * assistant-сообщения и снимает заполнитель прежнего хода.
+ * инструмент текущего хода, не завершена (нет терминального исхода) его дочерняя
+ * сессия или ожидает ответа более поздний AskUserQuestion. Новый шаг модели
+ * сдвигает начало последнего assistant-сообщения и снимает заполнитель прежнего
+ * хода.
  */
 function modelGapEvent(
   data: SessionWindowData,
@@ -317,7 +347,9 @@ function modelGapEvent(
   });
   if (runningTool) return null;
   const unfinishedChild = data.children.some((child) => {
-    if (child.taskType !== "subagent_child" || child.lastOutcome === "completed") return false;
+    // Терминальный ребёнок (completed/interrupted/error) заполнитель не
+    // подавляет: он не признак того, что модель родителя продолжила работу.
+    if (child.taskType !== "subagent_child" || classifyChild(child, nowMs).terminal) return false;
     const created = epochOfTime(normalizeEpochMs(child.timeCreated));
     return created !== null && (turnStart === null || created >= turnStart);
   });
@@ -516,22 +548,20 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
   }
 
   // Дети — по parent_id (0.3.4): объединённый список data.children (глубина 1,
-  // дедуплицирован по id в read-session.ts). Завершённый — done; незавершённый
-  // в пределах окна — running; иначе (включая время из будущего) — unknown.
+  // дедуплицирован по id в read-session.ts). Исход классифицируется общей функцией
+  // classifyChild: completed/interrupted — done, error — error, NULL и незнакомые
+  // значения сохраняют прежнее окно (свежее — running, иначе unknown).
   for (const child of data.children) {
     if (child.taskType !== "subagent_child") continue;
-    const done = child.lastOutcome === "completed";
-    const touched = Math.max(child.timeCreated ?? 0, child.timeUpdated ?? 0);
-    const fresh = touched <= nowMs && nowMs - touched <= CHILD_ACTIVE_WINDOW_MS;
-    const status: EventStatus = done ? "done" : fresh ? "running" : "unknown";
+    const classified = classifyChild(child, nowMs);
     events.push({
       key: opaqueKey("cs", child.id),
       kind: "childSession",
       station: "agents",
       labelKey: "tool.agent",
-      status,
+      status: classified.status,
       startedAt: normalizeEpochMs(child.timeCreated),
-      endedAt: done ? normalizeEpochMs(child.timeUpdated) : null,
+      endedAt: classified.endedAt,
     });
   }
 
