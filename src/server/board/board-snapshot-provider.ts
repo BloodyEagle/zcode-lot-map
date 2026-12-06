@@ -5,6 +5,7 @@ import {
   type BoardRingV1,
   type BoardSnapshotV1,
   type EventStatus,
+  type ModelActivityV1,
   type StationId,
 } from "../../contracts/board-snapshot";
 import { homedir } from "node:os";
@@ -99,17 +100,55 @@ function lastTwoPath(path: string): string | null {
   return parts.slice(-2).join("/");
 }
 
-/** Только host URL: без логина, пароля, пути и запроса; невалидный — null. */
+/** Хост без порта и скобок: буквы/цифры/точки/дефис или IPv6 в скобках. */
+const URL_HOST_PATTERN = /^(?:[\p{L}\p{N}.-]+|\[[0-9a-f:.]+\])(?::\d+)?$/iu;
+
+/** Схемы, в которых адрес не называет хост: показывается только схема. */
+const HOSTLESS_URL_SCHEMES = new Set([
+  "mailto",
+  "data",
+  "javascript",
+  "tel",
+  "sms",
+  "blob",
+  "about",
+  "urn",
+  "magnet",
+  "view-source",
+]);
+
+/**
+ * Только хост адреса (0.3.7, логика оригинального `hostOf`, MIT): логин,
+ * пароль, путь и запрос не попадают в подпись. Адрес, который можно прочитать
+ * двояко (`name:word/…@…`), отдаёт только схему; hostless-схема (`mailto`,
+ * `data`, `javascript`, `about`, `tel`, `blob`, `urn`, `magnet`, `view-source`)
+ * — свою схему. Ничего не опознано — null.
+ */
 function hostOfUrl(url: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
+  // `word:` без `//` и без порта: адрес без хоста (`mailto:`, `data:`) либо
+  // логин с паролем без схемы. Известная hostless-схема показывается именем,
+  // любое другое слово может быть логином — не показываем.
+  const hostless = /^([a-z][a-z0-9+.-]*):(?![/\\]{2})(?!\d*(?:[/?#\\]|$))/i.exec(url)?.[1];
+  if (hostless !== undefined && !/^(?:https?|wss?|ftp)$/i.test(hostless)) {
+    return HOSTLESS_URL_SCHEMES.has(hostless.toLowerCase()) ? hostless : null;
   }
-  const host = parsed.hostname;
-  if (host.length === 0) return null;
-  return host;
+  // После `http`/`https`/`ws`/`wss`/`ftp` любое число слэшей (или ни одного)
+  // идёт до хоста; для остальных схем — только `://`.
+  const [, special = "", other = "", rest = ""] =
+    /^(?:(https?|wss?|ftp):[/\\]*|([a-z][a-z0-9+.-]*):\/\/)?(.*)$/is.exec(url) ?? [];
+  const scheme = special || other;
+  // Обратный слэш завершает хост так же, как прямой.
+  const end = rest.search(/[/?#\\]/);
+  const first = end < 0 ? rest : rest.slice(0, end);
+  const beyond = end < 0 ? "" : rest.slice(end);
+  let host = first.split("@").pop() ?? "";
+  if (!first.startsWith("[") && !first.includes("@") && first.includes(":") && beyond.includes("@")) {
+    // `name:word` перед `@` дальше: хост с портом и `@` в пути либо логин с
+    // паролем, содержащим `/`. Ни одно из прочтений не показываем.
+    host = "";
+  }
+  if (URL_HOST_PATTERN.test(host)) return host.slice(0, 40);
+  return scheme.length > 0 ? scheme : null;
 }
 
 /**
@@ -145,7 +184,7 @@ function detailFor(
 }
 
 /** Имя работающей модели: короткая подпись после последнего `/`, без даты и лишнего хвоста. */
-function normalizeModelName(modelId: string | null | undefined): string | null {
+export function normalizeModelName(modelId: string | null | undefined): string | null {
   if (typeof modelId !== "string") return null;
   const slash = modelId.lastIndexOf("/");
   let name = (slash >= 0 ? modelId.slice(slash + 1) : modelId).trim();
@@ -157,8 +196,28 @@ function normalizeModelName(modelId: string | null | undefined): string | null {
 
 const CONTRACT_LIMITS: Readonly<{ eventsLimit: number }> = { eventsLimit: DEFAULT_LIMITS.messageWindow };
 
-/** Окно признака «запрос модели в полёте»: последняя незавершённая строка не старше 30 минут. */
-const MODEL_FLIGHT_WINDOW_MS = 30 * 60 * 1000;
+/**
+ * Окно признака «модель генерирует» (0.3.7): первый токен не старше 5 минут.
+ * Прежние 30 минут были грубы. Свежие части (стриминг) продлевают признак
+ * сверх этого окна через ASSISTANT_ACTIVE_MS.
+ */
+const MODEL_FLIGHT_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * Окно признака «модель думает/reasoning» (0.3.7): модель стартовала
+ * (`first_model_start_at` не пустой или открытая running-строка model_usage),
+ * но первый токен ещё не пришёл. Окно щедрое (30 мин — прежнее окно полёта):
+ * у reasoning нет стриминга частей, который продлевал бы признак, а долгий
+ * разбор допускается. Истёкшее окно — защита от «застрявшей» строки хостa.
+ */
+const MODEL_THINKING_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Порог «запрос в очереди» (0.3.7): ход начался, но модель не стартовала
+ * (`first_model_start_at IS NULL`) и токена нет. 30 с — грейс на старт
+ * модели; дольше — запрос в очереди хоста, а не работа.
+ */
+const MODEL_QUEUE_MS = 30_000;
 
 /** Свежесть последнего assistant-сообщения (и его частей) для признака «модель пишет»: 6 секунд. */
 const ASSISTANT_ACTIVE_MS = 6_000;
@@ -172,6 +231,13 @@ const MODEL_GAP_WINDOW_MS = 5 * 60 * 1000;
 
 /** Окно «идущего» субагента: незавершённый ребёнок не старше 30 минут. */
 const CHILD_ACTIVE_WINDOW_MS = 30 * 60 * 1000;
+/**
+ * Допуск при сравнении активности ребёнка с завершением последнего хода:
+ * turn_usage.completed_at и session.time_updated пишутся в разных точках
+ * финализации и могут расходиться на миллисекунды/доли секунды. Активность,
+ * новее хода хотя бы на этот допуск, — признак перезапуска.
+ */
+const CHILD_RESTART_TOLERANCE_MS = 250;
 
 // --- канонические непривязанные снимки ---
 
@@ -234,6 +300,8 @@ function ringFrom(
 type Assembled = {
   readonly events: readonly BoardEventV1[];
   readonly sourceEventCount: number;
+  /** Состояние модели для подписи станции; `none` — поле снимка не добавляем. */
+  readonly modelActivity: ModelActivityState;
 };
 
 function eventSortValue(event: BoardEventV1): string {
@@ -269,20 +337,52 @@ type ClassifiedChild = {
 /**
  * Общая классификация исхода дочерней сессии (live-статусы): одна и та же для
  * события `childSession` и для проверки незавершённого ребёнка в `modelGapEvent`.
- * `completed` и `interrupted` → `done`; `error` → `error`; для всех трёх
- * `endedAt` = нормализованное `time_updated`. `NULL` и незнакомые значения
- * сохраняют прежнее окно: свежее время в пределах 30 минут → `running`, старое
- * или из будущего → `unknown`; в обоих случаях `endedAt: null`.
+ * Живой runtime (`session_runtime_presence`) важнее исхода: хост не очищает
+ * `last_outcome` при перезапуске той же сессии, поэтому прошлый
+ * `error`/`interrupted`/`completed` — история, а не текущее состояние; пока
+ * runtime зарегистрирован, ребёнок работает. Второй признак перезапуска —
+ * персистентная активность самой дочерней сессии новее завершения её
+ * последнего хода (`turn_usage.completed_at`): message/part трогают
+ * `session.time_updated`, поэтому время исхода нельзя восстановить из него.
+ * Без этих признаков: `completed` и `interrupted` → `done`; `error` →
+ * `error`; для всех трёх `endedAt` = нормализованное `time_updated`. `NULL` и
+ * незнакомые значения сохраняют прежнее окно: свежее время в пределах 30 минут
+ * → `running`, старое или из будущего → `unknown`; в обоих случаях
+ * `endedAt: null`.
  */
 function classifyChild(child: SessionWindowData["children"][number], nowMs: number): ClassifiedChild {
+  if (child.runtimeAlive) {
+    return { status: "running", endedAt: null, terminal: false };
+  }
   const outcome = child.lastOutcome;
-  if (outcome === "completed" || outcome === "interrupted") {
+  if (outcome === "completed" || outcome === "interrupted" || outcome === "error") {
+    // Перезапуск после исхода: терминальная запись остаётся в session, но
+    // возобновлённая сессия пишет новые message/part (они же поднимают
+    // session.time_updated). Сравниваем с завершением последнего хода:
+    // turn_usage.completed_at — единственная точка, где время исхода ещё
+    // отличается от активности. Без turn_usage — запасное сравнение с
+    // time_updated (работает только для tool_usage без part).
+    if (child.lastTurnCompletedAt !== null) {
+      const newest = Math.max(child.lastActivityAt ?? 0, child.timeUpdated ?? 0);
+      if (newest > child.lastTurnCompletedAt + CHILD_RESTART_TOLERANCE_MS) {
+        return { status: "running", endedAt: null, terminal: false };
+      }
+    } else if (
+      child.lastActivityAt !== null &&
+      child.timeUpdated !== null &&
+      child.lastActivityAt > child.timeUpdated
+    ) {
+      return { status: "running", endedAt: null, terminal: false };
+    }
+    if (outcome === "error") {
+      return { status: "error", endedAt: normalizeEpochMs(child.timeUpdated), terminal: true };
+    }
     return { status: "done", endedAt: normalizeEpochMs(child.timeUpdated), terminal: true };
   }
-  if (outcome === "error") {
-    return { status: "error", endedAt: normalizeEpochMs(child.timeUpdated), terminal: true };
-  }
-  const touched = Math.max(child.timeCreated ?? 0, child.timeUpdated ?? 0);
+  // Свежесть — по строке сессии и по персистентной активности самого ребёнка:
+  // молчащая сессия с исходно старым time_updated в окне иначе выпала бы из
+  // орбиты задолго до фактического окончания работы.
+  const touched = Math.max(child.timeCreated ?? 0, child.timeUpdated ?? 0, child.lastActivityAt ?? 0);
   const fresh = touched <= nowMs && nowMs - touched <= CHILD_ACTIVE_WINDOW_MS;
   return { status: fresh ? "running" : "unknown", endedAt: null, terminal: false };
 }
@@ -374,6 +474,112 @@ function modelGapEvent(
   };
 }
 
+/** Терминальные статусы хода: запрос завершён, независимо от причины. */
+const TERMINAL_TURN_STATUSES: ReadonlySet<string> = new Set(["completed", "error", "cancelled"]);
+
+type ModelActivityState = ModelActivityV1 | "none";
+
+type ModelActivity = {
+  /** Модель думает/генерирует: статус modelTurn может быть running. */
+  readonly running: boolean;
+  /** Запрос открыт (в очереди, thinking или генерирует): заполнитель «между шагами» не нужен. */
+  readonly pending: boolean;
+  /**
+   * Точное состояние для подписи станции «Модель»: queue/thinking/writing/
+   * pause; `none` — данных нет (поле снимка не добавляется). `pause` простав-
+   * ляется в assembleEvents, когда реально появился заполнитель «между шагами».
+   */
+  readonly state: ModelActivityState;
+};
+
+/** Свежесть метки времени: не в будущем и не старше окна. */
+const fresh = (at: number | null, windowMs: number, nowMs: number): boolean =>
+  at !== null && at <= nowMs && nowMs - at <= windowMs;
+
+/** Терминальные статусы строки model_usage. */
+const TERMINAL_MODEL_STATUSES: ReadonlySet<string> = new Set(["completed", "error", "cancelled"]);
+
+/**
+ * Эвристика «модель думает/генерирует» (0.3.7). Приоритет источников:
+ * turn_usage (ход целиком) → model_usage (запрос) → свежежесть assistant/частей.
+ *
+ * Состояния:
+ * - writing — первый токен свежий (MODEL_FLIGHT_WINDOW_MS) или свежие части;
+ * - thinking — модель стартовала (`first_model_start_at` не пустой либо
+ *   открытая running-строка model_usage), токена/частей нет
+ *   (MODEL_THINKING_WINDOW_MS);
+ * - queue — ход начался, но модель не стартовала (`first_model_start_at IS
+ *   NULL`) и токена/частей нет дольше MODEL_QUEUE_MS;
+ * - pause — запроса нет, но свежий триггер (заполнитель modelGapEvent);
+ * - none — терминальный ход/запрос без свежих частей либо данных нет.
+ *
+ * Точный живой статус знает только хост: внутренняя очередь хоста и сам факт
+ * reasoning по БД видны только косвенно (через `first_model_start_at`).
+ */
+function modelActivity(data: SessionWindowData, nowMs: number): ModelActivity {
+  const assistantActive = fresh(data.assistantUpdatedAt, ASSISTANT_ACTIVE_MS, nowMs);
+  const writing = assistantActive ? "writing" : "none";
+
+  const turn = data.modelTurn;
+  if (turn !== null) {
+    if (turn.status !== null && TERMINAL_TURN_STATUSES.has(turn.status)) {
+      // Терминальный ход: запроса нет. Свежие части — только хвост стриминга.
+      // Открытая строка model_usage новее хода (например, ход ещё не записан) —
+      // продолжаем с неё, иначе терминальный ход гасит живой запрос.
+      if (data.openModelUsage === null) return { running: assistantActive, pending: false, state: writing };
+    }
+    if (turn.status === null || turn.status === "running") {
+      // writing: первый токен свежий.
+      if (fresh(turn.firstTokenAt, MODEL_FLIGHT_WINDOW_MS, nowMs)) {
+        return { running: true, pending: true, state: "writing" };
+      }
+      // thinking/reasoning: модель стартовала, токена ещё нет.
+      if (
+        turn.firstModelStartAtKnown &&
+        turn.firstModelStartAt !== null &&
+        fresh(turn.firstModelStartAt, MODEL_THINKING_WINDOW_MS, nowMs)
+      ) {
+        return { running: true, pending: true, state: "thinking" };
+      }
+      // Колонки first_model_start_at нет в схеме: отличить очередь от thinking
+      // нельзя — безопасный вариант: открытый running-ход считается работой.
+      if (!turn.firstModelStartAtKnown && fresh(turn.startedAt, MODEL_THINKING_WINDOW_MS, nowMs)) {
+        return { running: true, pending: true, state: "thinking" };
+      }
+      // Грейс старта: ход начался, модель ещё не стартовала — рано считать
+      // очередью, поэтому показываем работу (thinking).
+      if (fresh(turn.startedAt, MODEL_QUEUE_MS, nowMs)) {
+        return { running: true, pending: true, state: "thinking" };
+      }
+      // Очередь: модель не стартует дольше грейса. Свежие части (если хост их
+      // пишет) всё же считаем генерацией.
+      return { running: assistantActive, pending: true, state: writing === "writing" ? "writing" : "queue" };
+    }
+  }
+
+  const open = data.openModelUsage;
+  if (open !== null) {
+    // Терминальный статус строки (расхождение с completed_at IS NULL): запрос
+    // завершён — работы нет.
+    if (open.status !== null && TERMINAL_MODEL_STATUSES.has(open.status)) {
+      return { running: assistantActive, pending: false, state: writing };
+    }
+    // writing: первый токен свежий.
+    if (fresh(open.firstTokenAt, MODEL_FLIGHT_WINDOW_MS, nowMs)) {
+      return { running: true, pending: true, state: "writing" };
+    }
+    // model_usage пишется на старте запроса модели: открытая running-строка —
+    // работа (thinking или generating), а не очередь. Ограничение: без
+    // first_model_start_at очередь хоста отсюда не видна.
+    if (fresh(open.startedAt, MODEL_THINKING_WINDOW_MS, nowMs)) {
+      return { running: true, pending: true, state: "thinking" };
+    }
+    return { running: assistantActive, pending: true, state: writing };
+  }
+
+  return { running: assistantActive, pending: false, state: writing };
+}
+
 function assembleEvents(
   data: SessionWindowData,
   limits: SnapshotLimits,
@@ -382,21 +588,12 @@ function assembleEvents(
 ): Assembled {
   const events: BoardEventV1[] = [];
 
-  // Признак «модель работает» (§3): запрос в полёте ИЛИ свежее обновление
-  // последнего assistant-сообщения. Статус меняет только последний шаг; пока
-  // признак держится, содержимое снимка не меняется и ревизия не растёт.
+  // Признак «модель думает/генерирует» (0.3.7): turn_usage → model_usage →
+  // свежесть assistant/частей. Статус меняет только последний шаг; пока признак
+  // держится, содержимое снимка не меняется и ревизия не растёт.
   const lastAssistantMessage = data.messages.find((message) => message.role === "assistant");
-  const flight = data.openModelUsage;
-  const flightActive =
-    flight !== null &&
-    flight.startedAt !== null &&
-    flight.startedAt <= nowMs &&
-    nowMs - flight.startedAt <= MODEL_FLIGHT_WINDOW_MS;
-  const assistantActive =
-    data.assistantUpdatedAt !== null &&
-    data.assistantUpdatedAt <= nowMs &&
-    nowMs - data.assistantUpdatedAt <= ASSISTANT_ACTIVE_MS;
-  const modelRunning = flightActive || assistantActive;
+  const model = modelActivity(data, nowMs);
+  const modelRunning = model.running;
 
   // You — факт подходящей записи пользователя без её текста; синтетические
   // записи (вставки окружения) станцией You не считаются.
@@ -572,20 +769,26 @@ function assembleEvents(
     });
   }
 
-  // Заполнитель «модель думает» между шагами (0.3.4): только когда нет
-  // подтверждённого running (открытая строка или свежий assistant). Ядро,
+  // Заполнитель «модель думает» между шагами (0.3.4): только когда нет ни
+  // подтверждённого running, ни открытого запроса. Открытый запрос в очереди —
+  // не «пауза между шагами», поэтому заполнитель подавляем (0.3.7). Ядро,
   // орбита и строка «Сейчас» уже строятся на status running — новых строк
   // интерфейса, полей DTO и labelKey не вводится.
-  if (!modelRunning) {
+  let activityState = model.state;
+  if (!modelRunning && !model.pending) {
     const gap = modelGapEvent(data, gapCalls, nowMs);
-    if (gap !== null) events.push(gap);
+    if (gap !== null) {
+      events.push(gap);
+      // Заполнитель «модель думает» — это пауза между шагами, а не генерация.
+      activityState = "pause";
+    }
   }
 
   const sorted = [...events].sort((a, b) => {
     const byTime = eventSortValue(a).localeCompare(eventSortValue(b));
     return byTime !== 0 ? byTime : a.key.localeCompare(b.key);
   });
-  return { events: sorted, sourceEventCount: sorted.length };
+  return { events: sorted, sourceEventCount: sorted.length, modelActivity: activityState };
 }
 
 // --- станции и финальная сборка снимка ---
@@ -832,6 +1035,9 @@ export function createSnapshotProvider(options: SnapshotProviderOptions = {}): S
       events: [...assembled.events],
       ring: ringFrom(data.ringCandidate, windowTokens),
       ...(modelName === null ? {} : { modelName }),
+      ...(assembled.modelActivity === "none"
+        ? {}
+        : { modelActivity: assembled.modelActivity }),
     };
     const withRevision = trimToBudget(candidate, assembled.sourceEventCount, snapshotByteBudget());
     const snapshot: BoardSnapshotV1 = {

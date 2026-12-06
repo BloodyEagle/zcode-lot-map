@@ -111,7 +111,7 @@ function host() {
     ev("k-other", "other", "station.other", "toolCall", "done", 10),
   ];
 
-  const snap = ({ epoch, revision, availability = "ok", events, statusById = NORMAL_STATION_STATUS, degrade = undefined, ring = { status: "unknown" }, modelName = undefined }) => ({
+  const snap = ({ epoch, revision, availability = "ok", events, statusById = NORMAL_STATION_STATUS, degrade = undefined, ring = { status: "unknown" }, modelName = undefined, modelActivity = undefined }) => ({
     schemaVersion: 1, epoch, revision, mode: "current", availability,
     bind: { status: "ok" },
     ...(degrade === undefined ? {} : { degrade: { code: degrade } }),
@@ -119,6 +119,7 @@ function host() {
     stations: stationRows(statusById),
     ring,
     ...(modelName === undefined ? {} : { modelName }),
+    ...(modelActivity === undefined ? {} : { modelActivity }),
     events,
   });
 
@@ -353,6 +354,18 @@ function host() {
           motion: el.dataset.orbitMotion,
           expression: el.querySelector(".lm-face")?.dataset.expression ?? null,
           faceMotion: el.querySelector(".lm-face")?.dataset.motion ?? null,
+          // Фактически видимый клип (CSS-цикл переключает opacity .lm-face-clip).
+          visibleClip: (() => {
+            const clips = [...el.querySelectorAll(".lm-face-clip")];
+            const visible = clips.find((clip) => Number(getComputedStyle(clip).opacity) > 0.5);
+            return visible === undefined
+              ? null
+              : {
+                  clip: Number(visible.dataset.faceClip),
+                  expression: visible.dataset.eyeExpression,
+                  motion: visible.dataset.motion,
+                };
+          })(),
           faceOrder: el.dataset.faceOrder ?? null,
           facePhase: Number(el.dataset.facePhase),
           faceClips: el.dataset.faceClips ?? null,
@@ -440,6 +453,39 @@ function host() {
       gaps.push(index === sorted.length - 1 ? 360 - sorted[index] + sorted[0] : next - sorted[index]);
     }
     return gaps;
+  }
+
+  // 0.3.6: фактический зазор между частицами пульса — серия экранных
+  // позиций в координатах viewBox (не только data-атрибуты). Возвращает также
+  // проекции на направление пути, чтобы проверить порядок большая→маленькая.
+  async function samplePulseGaps(durationMs = 1400, stepMs = 50) {
+    const samples = [];
+    const deadline = Date.now() + durationMs;
+    for (;;) {
+      // Сортируем по data-pulse-index: pts[0] — лидер (k=0), дальше по хвосту.
+      const circles = [...doc().querySelectorAll(".map-pulse--out circle")]
+        .sort((a, b) => Number(a.dataset.pulseIndex) - Number(b.dataset.pulseIndex));
+      if (circles.length === 3) {
+        const items = circles.map((circle) => {
+          const box = rectViewboxBox(doc(), circle.getBoundingClientRect());
+          return box === null
+            ? null
+            : { opacity: Number(getComputedStyle(circle).opacity), x: box.x + box.w / 2, y: box.y + box.h / 2 };
+        });
+        if (items.every((item) => item !== null)) {
+          const [a, b, c] = items;
+          samples.push({
+            op: items.map((item) => item.opacity),
+            pts: items.map((item) => ({ x: item.x, y: item.y })),
+            g01: Math.hypot(a.x - b.x, a.y - b.y),
+            g12: Math.hypot(b.x - c.x, b.y - c.y),
+          });
+        }
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, stepMs));
+    }
+    return samples;
   }
 
   // 0.3.6: ролик лица в момент faceNowMs. faceClips уже в переставленном
@@ -721,12 +767,12 @@ function host() {
   async function run() {
     if (![
       "map-normal", "map-new-revision", "map-model-turn", "map-recovery", "map-focus",
-      "map-narrow", "map-empty", "map-list", "map-compact",
-      "motion-pulse-out", "pulse-cascade-three", "motion-pulse-back", "motion-answer-ring", "motion-breathing",
+      "map-narrow", "map-empty", "map-list", "map-compact", "map-unknown-label",
+      "motion-pulse-out", "pulse-cascade-three", "pulse-click-trigger", "motion-pulse-back", "motion-answer-ring", "motion-breathing",
       "motion-worn-spokes", "motion-route", "motion-clocks", "motion-reduced-motion",
       "motion-orbit", "motion-orbit-reduce", "motion-orbit-narrow",
       "motion-always", "motion-reduce", "feed-newest-first",
-      "live-model-writing", "live-turn-ended", "badge-boundary", "badges-fault-boundary", "refresh-manual",
+      "live-model-writing", "model-activity", "model-activity-frame", "live-turn-ended", "badge-boundary", "badges-fault-boundary", "refresh-manual",
       "rpc-deny-recover", "rpc-no-response", "rpc-no-response-late", "rpc-no-response-poll",
       "render-icons", "render-badges", "render-curves", "motion-working-hands",
       "time-local-no-z", "events-only-scroll", "model-name-center", "ring-auto-window",
@@ -734,7 +780,8 @@ function host() {
       "agents-orbit-one", "agents-orbit-three", "agents-orbit-cap", "agents-orbit-done",
       "agents-orbit-disappear", "agents-orbit-toolcall", "agents-orbit-reduce",
       "agents-orbit-compact", "agents-orbit-narrow", "agents-orbit-wide",
-      "agents-faces-order", "agents-eyes-desync", "agents-faces-rich", "agents-orbit-colors",
+      "agents-faces-order", "agents-eyes-desync", "agents-faces-rich", "agents-faces-live",
+      "agents-orbit-colors",
       "badges-fault-two", "badges-fault-three",
       "badges-fault-two-digits", "badges-fault-three-digits",
     ].includes(caseName)) {
@@ -865,6 +912,48 @@ function host() {
       return;
     }
 
+    if (caseName === "map-unknown-label") {
+      // 0.3.7: неактивная станция (агрегат unknown, событий нет) не получает
+      // видимой подписи «нет данных» под узлом; остальные статусы и класс узла
+      // остаются. Событие на станции с unknown-агрегатом даёт подпись по
+      // последнему событию, как и раньше.
+      const statusById = {
+        ...NORMAL_STATION_STATUS,
+        shell: "unknown",
+        browser: "unknown",
+        agents: "unknown",
+        other: "unknown",
+      };
+      const initial = snap({
+        epoch: "synthetic-unknown-label", revision: 1, statusById,
+        events: [ev("k-unknown-you", "you", "station.you", "userMessage", "done", 1)],
+      });
+      plan = [initial];
+      send(first.id, initial);
+      const state = await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "карта unknown");
+      const byStation = new Map(state.stationNodes.map((entry) => [entry.station, entry]));
+      const hidden = ["shell", "browser", "agents", "other"];
+      const shown = ["you", "model", "files", "network", "memory", "skills"];
+      assert("unknown-label-hidden",
+        hidden.every((id) => byStation.get(id)?.statusText === ""),
+        `статусы=${JSON.stringify(state.stationNodes.map((entry) => [entry.station, entry.statusText]))}`);
+      assert("unknown-label-class-kept",
+        hidden.every((id) => (byStation.get(id)?.classes ?? "").split(/\s+/).includes("st-unknown")),
+        `классы=${JSON.stringify(state.stationNodes.map((entry) => [entry.station, entry.classes]))}`);
+      assert("unknown-label-others-kept",
+        state.statusTexts.length === shown.length && shown.every((id) => (byStation.get(id)?.statusText ?? "") !== ""),
+        `статусы=${JSON.stringify(state.stationNodes.map((entry) => [entry.station, entry.statusText]))}`);
+      assert("unknown-label-no-unknown-text",
+        state.statusTexts.every((text) => text !== "нет данных" && text !== "unknown"),
+        `статусы=${JSON.stringify(state.statusTexts)}`);
+      // Всплывающая подсказка остаётся: доступность не скрывает отсутствие данных.
+      const shellTitle = doc().querySelector('.map-station[data-station="shell"] title')?.textContent ?? null;
+      assert("unknown-label-title-kept", shellTitle !== null && shellTitle.includes("нет данных"),
+        `title=${String(shellTitle)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
     if (caseName === "map-list") {
       const initial = snap({ epoch: "synthetic-list", revision: 1, events: NORMAL_EVENTS });
       plan = [initial];
@@ -970,21 +1059,25 @@ function host() {
 
     if (caseName === "motion-pulse-out") {
       const rev1 = snap({ epoch: "synthetic-pulse-out", revision: 1, events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1)] });
-      const rev2 = snap({
-        epoch: "synthetic-pulse-out", revision: 2,
-        events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1), ev("k-new", "shell", "tool.bash", "toolCall", "running", 2)],
-      });
-      plan = [rev2];
+      plan = [rev1];
       send(first.id, rev1);
       await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "pulse base");
+      // Свежие часы + принудительный рендер через Refresh: возраст пульса ≈ 0,
+      // как на момент отрисовки в оригинале.
+      const rev2 = snap({
+        epoch: "synthetic-pulse-out", revision: 2,
+        events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1), evNow("k-new", "shell", "tool.bash", "toolCall", "running", 0)],
+      });
+      plan = [rev2];
+      doc().querySelector('[data-action="refresh"]').click();
       const lit = await waitFor(() => {
         const s = boardState();
         return s.pulseOut > 0 ? s : null;
       }, "пульс «туда» после нового события");
       assert("motion-pulse-out-present", lit.pulseOut >= 1, `pulses=${String(lit.pulseOut)}`);
       assert("motion-pulse-out-three-circles",
-        doc().querySelectorAll(".map-pulse--out circle animateMotion").length === 3,
-        `animateMotion=${String(doc().querySelectorAll(".map-pulse--out circle animateMotion").length)}`);
+        doc().querySelectorAll(".map-pulse--out circle").length === 3,
+        `circles=${String(doc().querySelectorAll(".map-pulse--out circle").length)}`);
       assert("motion-pulse-out-ripple", doc().querySelectorAll(".map-ripple").length >= 1, "рябь в точке прилёта");
       assert("motion-pulse-out-station", JSON.stringify(lit.highlightStations) === JSON.stringify(["shell"]),
         `stations=${JSON.stringify(lit.highlightStations)}`);
@@ -993,55 +1086,124 @@ function host() {
     }
 
     if (caseName === "pulse-cascade-three") {
-      // 0.3.6: каскад трёх частиц. Лидер (большая) стартует в 0, средняя и
-      // маленькая — с задержкой offsetPx/pathLength*PULSE_MS, поэтому зазор между
-      // соседями ≥20 px и порядок большая→средняя→маленькая.
+      // Паритет с оригиналом (hooks/draw.ts:65-79): три кружка
+      // r=3.8*(1-0.27k), begin=k*45-age, dur=800, пик 1-0.36k; DOM-порядок от
+      // маленькой к большой; зазор ≈ 45 мс пути.
       const rev1 = snap({ epoch: "synthetic-pulse-cascade", revision: 1, events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1)] });
-      const rev2 = snap({
-        epoch: "synthetic-pulse-cascade", revision: 2,
-        events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1), ev("k-new", "shell", "tool.bash", "toolCall", "running", 2)],
-      });
-      plan = [rev2];
+      plan = [rev1];
       send(first.id, rev1);
       await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "каскад base");
+      const rev2 = snap({
+        epoch: "synthetic-pulse-cascade", revision: 2,
+        events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1), evNow("k-new", "shell", "tool.bash", "toolCall", "running", 0)],
+      });
+      plan = [rev2];
+      doc().querySelector('[data-action="refresh"]').click();
       await waitFor(() => (boardState().pulseOut > 0 ? boardState() : null), "каскад пульса");
       const groups = [...doc().querySelectorAll(".map-pulse--out")];
       assert("pulse-cascade-three-groups", groups.length === 1, `groups=${String(groups.length)}`);
       const group = groups[0];
       const pathLength = Number(group.dataset.pulsePathLength);
-      const offset = Number(group.dataset.pulseOffsetPx);
+      const stagger = Number(group.dataset.pulseStaggerMs);
+      assert("pulse-cascade-three-stagger", stagger === 90, `stagger=${String(stagger)}`);
       const dots = [...group.querySelectorAll("circle")];
       assert("pulse-cascade-three-count", dots.length === 3, `circles=${String(dots.length)}`);
-      const rows = dots.map((dot) => ({
-        index: Number(dot.dataset.pulseIndex),
-        delayMs: Number(dot.dataset.pulseDelayMs),
-        offsetPx: Number(dot.dataset.pulseOffsetPx),
-        beginMs: (() => {
-          const begin = dot.querySelector("animateMotion")?.getAttribute("begin") ?? "0s";
-          return Number(begin.replace("s", "")) * 1000;
-        })(),
-        radius: Number(dot.getAttribute("r")),
-      }));
-      assert("pulse-cascade-three-indices",
-        rows.map((row) => row.index).join(",") === "0,1,2",
-        `indices=${JSON.stringify(rows.map((row) => row.index))}`);
-      assert("pulse-cascade-three-radius-order",
-        rows[0].radius > rows[1].radius && rows[1].radius > rows[2].radius,
+      const domIndices = dots.map((dot) => Number(dot.dataset.pulseIndex));
+      assert("pulse-cascade-three-dom-order",
+        domIndices.join(",") === "2,1,0",
+        `dom=${JSON.stringify(domIndices)} (оригинал рисует маленькую→большую)`);
+      const rows = [...dots]
+        .sort((a, b) => Number(a.dataset.pulseIndex) - Number(b.dataset.pulseIndex))
+        .map((dot) => ({
+          index: Number(dot.dataset.pulseIndex),
+          delayMs: Number(dot.dataset.pulseDelayMs),
+          animationDelayMs: (() => {
+            const value = getComputedStyle(dot).animationDelay;
+            return Number(value.replace("s", "")) * 1000;
+          })(),
+          radius: Number(dot.getAttribute("r")),
+        }));
+      assert("pulse-cascade-three-radii",
+        rows.map((row) => row.radius).join(",") === "3.8,2.8,1.7",
         `radii=${rows.map((row) => row.radius).join(",")}`);
-      const expected = rows.map((row) => (offset * row.index / pathLength) * 800);
-      assert("pulse-cascade-three-delays",
-        rows.every((row, index) => Math.abs(row.delayMs - expected[index]) <= 2),
-        `delays=${JSON.stringify(rows.map((row) => row.delayMs))} expected=${JSON.stringify(expected)} path=${String(pathLength)}`);
-      assert("pulse-cascade-three-begin",
-        rows.every((row, index) => Math.abs(row.beginMs - expected[index]) <= 2),
-        `begin=${JSON.stringify(rows.map((row) => row.beginMs))} expected=${JSON.stringify(expected)}`);
-      const gaps = rows.slice(1).map((row, index) => ((row.delayMs - rows[index].delayMs) * pathLength) / 800);
-      assert("pulse-cascade-three-gap-min", gaps.length === 2 && gaps.every((gap) => gap >= 20),
-        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")} path=${String(pathLength)}`);
-      assert("pulse-cascade-three-gap-target", gaps.length === 2 && gaps.every((gap) => Math.abs(gap - offset) <= 1),
-        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")} offset=${String(offset)}`);
-      assert("pulse-cascade-three-leader-first", rows[0].delayMs === 0 && rows[0].offsetPx === 0,
-        `leader=${JSON.stringify(rows[0])}`);
+      // begin = k*45 - age: относительные сдвиги ровно 45 мс, лидер не в будущем.
+      const steps = rows.slice(1).map((row, index) => row.delayMs - rows[index].delayMs);
+      assert("pulse-cascade-three-steps",
+        steps.length === 2 && steps.every((step) => Math.abs(step - 90) <= 2),
+        `steps=${JSON.stringify(steps)}`);
+      assert("pulse-cascade-three-age-compensated", rows[0].delayMs <= 1,
+        `leaderDelay=${String(rows[0].delayMs)}`);
+      assert("pulse-cascade-three-animation-delay",
+        rows.every((row) => Math.abs(row.animationDelayMs - row.delayMs) <= 2),
+        `animationDelay=${JSON.stringify(rows.map((row) => row.animationDelayMs))}`);
+
+      // Фактический зазор: серии экранных позиций в координатах viewBox.
+      const origin = { x: Number(dots[0].getAttribute("cx")), y: Number(dots[0].getAttribute("cy")) };
+      const dx = Number.parseFloat(dots[0].style.getPropertyValue("--lm-pulse-dx")) || 0;
+      const dy = Number.parseFloat(dots[0].style.getPropertyValue("--lm-pulse-dy")) || 0;
+      const dirLength = Math.hypot(dx, dy) || 1;
+      const project = (point) => ((point.x - origin.x) * dx + (point.y - origin.y) * dy) / dirLength;
+      const samples = await samplePulseGaps();
+      const visible01 = samples.filter((sample) => sample.op[0] > 0.1 && sample.op[1] > 0.1);
+      const visible12 = samples.filter((sample) => sample.op[1] > 0.1 && sample.op[2] > 0.1);
+      const expectedGap = (stagger / 800) * pathLength;
+      assert("pulse-cascade-three-live-samples", samples.length > 0, `samples=${String(samples.length)}`);
+      assert("pulse-cascade-three-live-gap01",
+        visible01.length > 0 && Math.min(...visible01.map((sample) => sample.g01)) >= expectedGap * 0.5,
+        `gaps=${JSON.stringify(visible01.map((sample) => Math.round(sample.g01)))} expected=${expectedGap.toFixed(2)}`);
+      assert("pulse-cascade-three-live-gap12",
+        visible12.length > 0 && Math.min(...visible12.map((sample) => sample.g12)) >= expectedGap * 0.5,
+        `gaps=${JSON.stringify(visible12.map((sample) => Math.round(sample.g12)))} expected=${expectedGap.toFixed(2)}`);
+      const mean01 = visible01.reduce((sum, sample) => sum + sample.g01, 0) / Math.max(1, visible01.length);
+      const mean12 = visible12.reduce((sum, sample) => sum + sample.g12, 0) / Math.max(1, visible12.length);
+      assert("pulse-cascade-three-live-target",
+        visible01.length > 0 && visible12.length > 0
+          && Math.abs(mean01 - expectedGap) <= 2 && Math.abs(mean12 - expectedGap) <= 2,
+        `mean01=${mean01.toFixed(2)} mean12=${mean12.toFixed(2)} expected=${expectedGap.toFixed(2)}`);
+      // Порядок проверяем попарно: лидер гаснет раньше, чем стартует маленькая.
+      const order01 = visible01.every((sample) => project(sample.pts[0]) > project(sample.pts[1]));
+      const order12 = visible12.every((sample) => project(sample.pts[1]) > project(sample.pts[2]));
+      assert("pulse-cascade-three-live-order",
+        visible01.length > 0 && visible12.length > 0 && order01 && order12,
+        `order01=${String(order01)} order12=${String(order12)} proj01=${JSON.stringify(visible01.slice(0, 3).map((sample) => sample.pts.map((point) => Math.round(project(point)))))} proj12=${JSON.stringify(visible12.slice(0, 3).map((sample) => sample.pts.map((point) => Math.round(project(point)))))}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "pulse-click-trigger") {
+      // 0.3.6: клик по станции — ручной пульс «туда» тем же механизмом.
+      const rev = snap({
+        epoch: "synthetic-pulse-click", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, shell: "active" },
+        events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1)],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "клик base");
+      assert("pulse-click-none-before", boardState().pulseOut === 0, `pulses=${String(boardState().pulseOut)}`);
+      const station = doc().querySelector('.map-station[data-station="shell"]');
+      assert("pulse-click-station-present", station !== null, "станция shell на карте");
+      station.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      const lit = await waitFor(() => (boardState().pulseOut > 0 ? boardState() : null), "пульс после клика");
+      assert("pulse-click-present", lit.pulseOut === 1, `pulses=${String(lit.pulseOut)}`);
+      assert("pulse-click-three-circles",
+        doc().querySelectorAll(".map-pulse--out circle").length === 3,
+        `circles=${String(doc().querySelectorAll(".map-pulse--out circle").length)}`);
+      assert("pulse-click-highlight", JSON.stringify(lit.highlightStations) === JSON.stringify(["shell"]),
+        `stations=${JSON.stringify(lit.highlightStations)}`);
+      const samples = await samplePulseGaps();
+      const visible01 = samples.filter((sample) => sample.op[0] > 0.1 && sample.op[1] > 0.1);
+      const visible12 = samples.filter((sample) => sample.op[1] > 0.1 && sample.op[2] > 0.1);
+      const group = doc().querySelector(".map-pulse--out");
+      const pathLength = Number(group?.dataset.pulsePathLength ?? "0");
+      const staggerMs = Number(group?.dataset.pulseStaggerMs ?? "90");
+      const expectedGap = (staggerMs / 800) * pathLength;
+      const mean01 = visible01.reduce((sum, sample) => sum + sample.g01, 0) / Math.max(1, visible01.length);
+      assert("pulse-click-live-gap",
+        group !== null && visible01.length > 0 && visible12.length > 0
+          && Math.abs(mean01 - expectedGap) <= 2
+          && Math.min(...visible12.map((sample) => sample.g12)) >= expectedGap * 0.5,
+        `mean01=${mean01.toFixed(2)} expected=${expectedGap.toFixed(2)} gaps12=${JSON.stringify(visible12.map((sample) => Math.round(sample.g12)))}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -1214,8 +1376,14 @@ function host() {
       assert("motion-reduced-motion-no-pulses", state.pulseOut === 0 && state.pulseBack === 0 && state.answerRings === 0,
         `pulses=${String(state.pulseOut)}/${String(state.pulseBack)} rings=${String(state.answerRings)}`);
       assert("motion-reduced-motion-no-clocks", state.clocks === 0, `clocks=${String(state.clocks)}`);
-      assert("motion-reduced-motion-status-text", state.statusTexts.length === 10 && state.statusTexts.every((text) => text.length > 0),
-        "статусы на месте");
+      // 0.3.7: у неактивной станции (other: unknown, без событий) видимой
+      // подписи нет — остаются девять непустых статусов, класс st-unknown на месте.
+      const otherNode = state.stationNodes.find((entry) => entry.station === "other");
+      assert("motion-reduced-motion-status-text",
+        state.statusTexts.length === 9 && state.statusTexts.every((text) => text.length > 0),
+        `статусы=${JSON.stringify(state.statusTexts)}`);
+      assert("motion-reduced-motion-unknown-label-hidden", otherNode?.statusText === "",
+        `other statusText=${String(otherNode?.statusText)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -1402,6 +1570,85 @@ function host() {
       assert("live-model-status-writing", state.statusTexts[modelIndex] === "пишет ответ",
         `status=${String(state.statusTexts[modelIndex])}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "model-activity") {
+      // 0.3.7: подпись станции «Модель» из modelActivity (queue/thinking/
+      // writing/pause); отсутствие поля — фолбэк на статус («пишет ответ»).
+      const modelIndex = STATIONS.indexOf("model");
+      const nodeLabel = { queue: "в очереди", thinking: "думает", writing: "пишет ответ", pause: "пауза" };
+      const nowLabel = { thinking: "Модель думает", writing: "Модель пишет", pause: "Модель на паузе" };
+      let firstSend = true;
+      const deliver = (rev) => {
+        if (firstSend) {
+          firstSend = false;
+          send(first.id, rev);
+        } else {
+          plan = [rev];
+        }
+      };
+      for (const activity of ["queue", "thinking", "writing", "pause"]) {
+        const epoch = `synthetic-activity-${activity}`;
+        deliver(snap({
+          epoch, revision: 1,
+          modelActivity: activity,
+          events: [
+            ev("k-you", "you", "station.you", "userMessage", "done", 10),
+            ev("k-model", "model", "station.model", "modelTurn", activity === "queue" ? "done" : "running", 11),
+          ],
+        }));
+        const state = await waitFor(() => {
+          const s = boardState();
+          return s.ready && s.binding === `epoch=${epoch} rev=1` ? s : null;
+        }, `модель: ${activity}`);
+        assert(`activity-${activity}-node`, state.statusTexts[modelIndex] === nodeLabel[activity],
+          `status=${String(state.statusTexts[modelIndex])} (ожидание ${nodeLabel[activity]})`);
+        if (activity === "queue") {
+          assert("activity-queue-now-absent",
+            state.nowLine === null || !state.nowLine.includes("Модель"),
+            `nowLine=${String(state.nowLine)}`);
+        } else {
+          assert(`activity-${activity}-now`,
+            state.nowLine !== null && state.nowLine.includes(nowLabel[activity]),
+            `nowLine=${String(state.nowLine)}`);
+        }
+      }
+      deliver(snap({
+        epoch: "synthetic-activity-absent", revision: 1,
+        events: [
+          ev("k-you", "you", "station.you", "userMessage", "done", 10),
+          ev("k-model", "model", "station.model", "modelTurn", "running", 11),
+        ],
+      }));
+      const absentState = await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.binding === "epoch=synthetic-activity-absent rev=1" ? s : null;
+      }, "модель без modelActivity");
+      assert("activity-absent-fallback", absentState.statusTexts[modelIndex] === "пишет ответ",
+        `status=${String(absentState.statusTexts[modelIndex])}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "model-activity-frame") {
+      // Кадр для одного значения modelActivity: ?activity=queue|thinking|writing|pause.
+      const activity = params.get("activity") ?? "thinking";
+      const rev = snap({
+        epoch: `synthetic-activity-frame-${activity}`, revision: 1,
+        modelActivity: activity,
+        events: [
+          ev("k-you", "you", "station.you", "userMessage", "done", 10),
+          ev("k-model", "model", "station.model", "modelTurn", activity === "queue" ? "done" : "running", 11),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      await waitFor(() => {
+        const s = boardState();
+        return s.ready && s.binding === `epoch=synthetic-activity-frame-${activity} rev=1` ? s : null;
+      }, `кадр модели: ${activity}`);
+      await finish("PASS", `activity=${activity}`);
       return;
     }
 
@@ -2761,6 +3008,50 @@ function host() {
       assert("faces-rich-schedule",
         clip.expression === last.expression && clip.motion === last.faceMotion,
         `clip=${JSON.stringify(clip)} dom=${String(last.expression)}/${String(last.faceMotion)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-faces-live") {
+      // 0.3.6-фикс: живой хост — снимок стабилен (ревизия 1), панель не
+      // перерисовывается, но видимое выражение/движение обязаны идти по
+      // расписанию. Проверяем фактический CSS-цикл (opacity .lm-face-clip),
+      // а не только наличие атрибутов.
+      const epoch = "synthetic-faces-live";
+      const events = [childNow("k-face-live", "running", -60)];
+      const statusById = { ...NORMAL_STATION_STATUS, agents: "active" };
+      plan = [snap({ epoch, revision: 1, statusById, events })];
+      send(first.id, plan.shift());
+      const initial = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 1 ? boardState() : null),
+        "один аватар",
+      );
+      const avatar = initial.agentAvatars[0];
+      const order = String(avatar.faceOrder).split(",").map(Number);
+      const clips = String(avatar.faceClips).split(",").map((part) => part.split(":"));
+      const seen = [];
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const visible = boardState().agentAvatars[0]?.visibleClip ?? null;
+        if (visible !== null && seen[seen.length - 1]?.clip !== visible.clip) seen.push(visible);
+      }
+      const distinct = new Set(seen.map((entry) => entry.clip));
+      assert("faces-live-switch", distinct.size >= 4,
+        `seen=${JSON.stringify(seen.map((entry) => entry.clip))}`);
+      // Последовательность видимых клипов — ровно перестановка из data-face-order.
+      const expected = order.map(String);
+      const rotations = expected.map((_, offset) =>
+        [...expected.slice(offset), ...expected.slice(0, offset)].join(","));
+      const actual = seen.map((entry) => String(entry.clip)).join(",");
+      assert("faces-live-order",
+        rotations.some((rotation) => actual.includes(rotation)),
+        `actual=${actual} expected=${JSON.stringify(expected)}`);
+      // Видимое выражение/движение совпадает с данным клипом.
+      assert("faces-live-fields", seen.every((entry) => {
+        const clip = clips[order.indexOf(entry.clip)];
+        return clip !== undefined && clip[0] === entry.expression && clip[1] === entry.motion;
+      }), `seen=${JSON.stringify(seen)} clips=${String(avatar.faceClips)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }

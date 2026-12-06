@@ -87,16 +87,69 @@ export type RingCandidate = {
 export type OpenModelUsage = {
   readonly status: string | null;
   readonly startedAt: number | null;
+  /** Момент первого токена: отличает генерацию от очереди/до-первого-токена. */
+  readonly firstTokenAt: number | null;
   /** model_id открытой строки: приоритетный источник имени работающей модели. */
   readonly modelId: string | null;
 };
 
-export type ChildSessionRow = {
+/**
+ * Последняя строка turn_usage сессии (0.3.7): признак хода целиком. Приоритет
+ * выше model_usage: статус хода и тайминги первого токена здесь полнее.
+ */
+export type ModelTurnUsage = {
+  readonly status: string | null;
+  readonly startedAt: number | null;
+  readonly firstModelStartAt: number | null;
+  /**
+   * false — колонки `first_model_start_at` нет в схеме: тогда NULL означает
+   * «неизвестно», а не «очередь». Провайдер в этом случае не отличает очередь
+   * от thinking и выбирает безопасный вариант (открытый running-ход = работа).
+   */
+  readonly firstModelStartAtKnown: boolean;
+  readonly firstTokenAt: number | null;
+  readonly completedAt: number | null;
+};
+
+/**
+ * Единственный query_source, который считается работой модели (0.3.7). Служебные
+ * источники (compact, session_title, goal_summary_title,
+ * target_completion_verification и прочие) не считаются работой и не должны
+ * вытеснять настоящий открытый запрос. Правило едино для кольца и для признака
+ * «модель работает».
+ */
+const MODEL_WORK_QUERY_SOURCE = "main_turn";
+
+/** Строка ребёнка, прочитанная из session, до определения живости runtime. */
+type ChildSessionDraft = {
   readonly id: string;
   readonly taskType: string | null;
   readonly lastOutcome: string | null;
   readonly timeCreated: number | null;
   readonly timeUpdated: number | null;
+};
+
+export type ChildSessionRow = ChildSessionDraft & {
+  /**
+   * Живость runtime на момент снимка (0.3.6): строка есть в
+   * session_runtime_presence. Перезапуск не очищает last_outcome, поэтому
+   * присутствие отличает «снова работает» от «завершился с исходом».
+   * Без необязательной таблицы — false.
+   */
+  readonly runtimeAlive: boolean;
+  /**
+   * Последняя персистентная активность самой дочерней сессии (0.3.6): максимум
+   * по message/part/tool_usage. Агрекат без содержимого; null — строк нет.
+   */
+  readonly lastActivityAt: number | null;
+  /**
+   * Момент завершения последнего хода ребёнка (0.3.7): MAX(turn_usage.completed_at).
+   * message/part трогают session.time_updated, поэтому время исхода нельзя
+   * восстановить из него — turn_usage даёт точку завершения последнего хода,
+   * относительно которой «активность новее исхода» отличает перезапуск.
+   * Без таблицы/колонки — null.
+   */
+  readonly lastTurnCompletedAt: number | null;
 };
 
 export type SessionWindowData = {
@@ -106,6 +159,8 @@ export type SessionWindowData = {
   readonly parts: readonly WindowPart[];
   readonly toolUsage: readonly ToolUsageRow[];
   readonly ringCandidate: RingCandidate | null;
+  /** Последняя строка turn_usage сессии (приоритетный признак хода). */
+  readonly modelTurn: ModelTurnUsage | null;
   /** Последняя незавершённая строка model_usage (completed_at IS NULL). */
   readonly openModelUsage: OpenModelUsage | null;
   /** Свежесть последнего assistant-сообщения и его частей (epoch-ms). */
@@ -295,10 +350,10 @@ export function readSessionData(
         .prepare(
           `SELECT input_tokens, ${modelExpr} AS model_id
            FROM model_usage
-           WHERE session_id = ? AND query_source = 'main_turn' AND status = 'completed'
+           WHERE session_id = ? AND query_source = ? AND status = 'completed'
            ORDER BY started_at DESC LIMIT 1`,
         )
-        .get(sessionId) as Row | undefined;
+        .get(sessionId, MODEL_WORK_QUERY_SOURCE) as Row | undefined;
       if (ringRow) {
         ringCandidate = {
           inputTokens: asNumber(ringRow["input_tokens"]),
@@ -307,9 +362,46 @@ export function readSessionData(
       }
     }
 
-    // 6. Признаки работы модели (только перечисленные скаляры): последняя
-    //    незавершённая строка model_usage и свежесть последнего assistant-сообщения
-    //    вместе с его частями. Тексты, идентификаторы и содержимое data не читаются.
+    // 6. Признаки работы модели (только перечисленные скаляры). Приоритет
+    //    источников: turn_usage (ход целиком) → model_usage (запрос) → свежесть
+    //    assistant/частей. Тексты, идентификаторы и содержимое data не читаются.
+    //    6a. turn_usage: последний ход сессии. Таблица и обязательные колонки
+    //        необязательны; first_model_start_at/first_token_at/completed_at
+    //        при отсутствии читаются как NULL (признак деградирует, снимок нет).
+    let modelTurn: ModelTurnUsage | null = null;
+    if (
+      optional["turn_usage.session_id"] &&
+      optional["turn_usage.status"] &&
+      optional["turn_usage.started_at"]
+    ) {
+      const firstModelStartExpr = optional["turn_usage.first_model_start_at"]
+        ? "first_model_start_at"
+        : "NULL";
+      const firstTokenExpr = optional["turn_usage.first_token_at"] ? "first_token_at" : "NULL";
+      const completedExpr = optional["turn_usage.completed_at"] ? "completed_at" : "NULL";
+      const turnRow = db
+        .prepare(
+          `SELECT status, started_at,
+                  ${firstModelStartExpr} AS first_model_start_at,
+                  ${firstTokenExpr} AS first_token_at,
+                  ${completedExpr} AS completed_at
+           FROM turn_usage WHERE session_id = ?
+           ORDER BY started_at DESC LIMIT 1`,
+        )
+        .get(sessionId) as Row | undefined;
+      if (turnRow !== undefined) {
+        modelTurn = {
+          status: asString(turnRow["status"]),
+          startedAt: asNumber(turnRow["started_at"]),
+          firstModelStartAt: asNumber(turnRow["first_model_start_at"]),
+          firstModelStartAtKnown: optional["turn_usage.first_model_start_at"],
+          firstTokenAt: asNumber(turnRow["first_token_at"]),
+          completedAt: asNumber(turnRow["completed_at"]),
+        };
+      }
+    }
+
+    // 6b. model_usage: последняя незавершённая строка запроса.
     let openModelUsage: OpenModelUsage | null = null;
     if (
       optional["model_usage.session_id"] &&
@@ -318,25 +410,28 @@ export function readSessionData(
       optional["model_usage.completed_at"]
     ) {
       const modelExpr = optional["model_usage.model_id"] ? "model_id" : "NULL";
+      const firstTokenExpr = optional["model_usage.first_token_at"] ? "first_token_at" : "NULL";
       // Служебные источники (session_title, compact и новые) не считаются
-      // работой модели: при наличии колонки отсекаем query_source = 'main_turn'
-      // в SQL до сортировки и LIMIT 1, чтобы более свежий служебный запрос не
-      // вытеснил настоящий открытый. Без колонки — прежняя эвристика выбора.
-      const sourceFilter = optional["model_usage.query_source"]
-        ? " AND query_source = 'main_turn'"
-        : "";
+      // работой модели: при наличии колонки отсекаем единственный рабочий
+      // query_source в SQL до сортировки и LIMIT 1, чтобы более свежий
+      // служебный запрос не вытеснил настоящий открытый. Без колонки — прежняя
+      // эвристика выбора.
+      const sourceFilter = optional["model_usage.query_source"] ? " AND query_source = ?" : "";
+      const params: import("node:sqlite").SQLInputValue[] = [sessionId];
+      if (optional["model_usage.query_source"]) params.push(MODEL_WORK_QUERY_SOURCE);
       const openRow = db
         .prepare(
-          `SELECT status, started_at, ${modelExpr} AS model_id
+          `SELECT status, started_at, ${firstTokenExpr} AS first_token_at, ${modelExpr} AS model_id
            FROM model_usage
            WHERE session_id = ? AND completed_at IS NULL${sourceFilter}
            ORDER BY started_at DESC LIMIT 1`,
         )
-        .get(sessionId) as Row | undefined;
+        .get(...params) as Row | undefined;
       if (openRow !== undefined) {
         openModelUsage = {
           status: asString(openRow["status"]),
           startedAt: asNumber(openRow["started_at"]),
+          firstTokenAt: asNumber(openRow["first_token_at"]),
           modelId: asString(openRow["model_id"]),
         };
       }
@@ -358,7 +453,7 @@ export function readSessionData(
     // 7. Дети — по parent_id (0.3.4): строки session с parent_id этой сессии и
     //    task_type 'subagent_child'. Точная связь metadata.childSessionId из частей
     //    окна только дополняет тот же список; дедупликация по id. Глубина 1.
-    const childById = new Map<string, ChildSessionRow>();
+    const childById = new Map<string, ChildSessionDraft>();
     const pushChild = (row: Row): void => {
       const id = String(row["id"] ?? "");
       if (id.length === 0 || childById.has(id)) return;
@@ -389,9 +484,80 @@ export function readSessionData(
         .all(sessionId, ...childIds) as Row[];
       for (const row of linkedRows) pushChild(row);
     }
+    // 8. Живость runtime детей (0.3.6): session_runtime_presence — строка есть,
+    //    пока runtime сессии зарегистрирован (хост удаляет её при освобождении).
+    //    Перезапуск не очищает last_outcome, поэтому присутствие отличает
+    //    «снова работает» от «завершился с исходом». Таблица необязательна:
+    //    без неё поведение прежнее (все дети false).
+    const liveChildIds = new Set<string>();
+    const childIdsForPresence = [...childById.keys()];
+    if (optional["session_runtime_presence.session_id"] && childIdsForPresence.length > 0) {
+      const presenceRows = db
+        .prepare(
+          `SELECT session_id FROM session_runtime_presence WHERE session_id IN (${childIdsForPresence.map(() => "?").join(",")})`,
+        )
+        .all(...childIdsForPresence) as Row[];
+      for (const row of presenceRows) {
+        const id = asString(row["session_id"]);
+        if (id !== null) liveChildIds.add(id);
+      }
+    }
+    // 9. Персистентная активность самих детей (0.3.6): последние message/part/
+    //    tool_usage по session_id. Перезапуск не меняет session-строку, но
+    //    возобновлённая сессия пишет новые строки; строка новее terminal-записи
+    //    (time_updated) отличает «снова работает» от «завершился с исходом».
+    //    Читаются только session_id и агрегат времени, без содержимого.
+    const childActivity = new Map<string, number>();
+    if (childIdsForPresence.length > 0) {
+      const placeholders = childIdsForPresence.map(() => "?").join(",");
+      const activitySql: readonly string[] = [
+        `SELECT session_id, MAX(time_created) AS last_at FROM message WHERE session_id IN (${placeholders}) GROUP BY session_id`,
+        `SELECT session_id, MAX(time_created) AS last_at FROM part WHERE session_id IN (${placeholders}) GROUP BY session_id`,
+        `SELECT session_id, MAX(${optional["tool_usage.completed_at"] ? "COALESCE(completed_at, started_at)" : "started_at"}) AS last_at FROM tool_usage WHERE session_id IN (${placeholders}) GROUP BY session_id`,
+      ];
+      for (const sql of activitySql) {
+        for (const row of db.prepare(sql).all(...childIdsForPresence) as Row[]) {
+          const id = asString(row["session_id"]);
+          const at = asNumber(row["last_at"]);
+          if (id === null || at === null) continue;
+          childActivity.set(id, Math.max(childActivity.get(id) ?? 0, at));
+        }
+      }
+    }
+    // 10. Момент завершения последнего хода детей (0.3.7): turn_usage. Нужен,
+    //     потому что message/part обновляют session.time_updated (host делает
+    //     update session set time_updated = max(time_updated, время строки)), и
+    //     время терминального исхода из session уже не восстановить.
+    const childTurnEnd = new Map<string, number>();
+    if (
+      optional["turn_usage.session_id"] &&
+      optional["turn_usage.completed_at"] &&
+      childIdsForPresence.length > 0
+    ) {
+      const placeholders = childIdsForPresence.map(() => "?").join(",");
+      const turnRows = db
+        .prepare(
+          `SELECT session_id, MAX(completed_at) AS completed_at
+           FROM turn_usage WHERE session_id IN (${placeholders}) AND completed_at IS NOT NULL
+           GROUP BY session_id`,
+        )
+        .all(...childIdsForPresence) as Row[];
+      for (const row of turnRows) {
+        const id = asString(row["session_id"]);
+        const at = asNumber(row["completed_at"]);
+        if (id === null || at === null) continue;
+        childTurnEnd.set(id, at);
+      }
+    }
     const children = [...childById.values()]
       .sort((a, b) => (b.timeCreated ?? 0) - (a.timeCreated ?? 0))
-      .slice(0, limits.childLimit);
+      .slice(0, limits.childLimit)
+      .map((child) => ({
+        ...child,
+        runtimeAlive: liveChildIds.has(child.id),
+        lastActivityAt: childActivity.get(child.id) ?? null,
+        lastTurnCompletedAt: childTurnEnd.get(child.id) ?? null,
+      }));
 
     db.exec("COMMIT");
     return {
@@ -400,6 +566,7 @@ export function readSessionData(
       parts,
       toolUsage,
       ringCandidate,
+      modelTurn,
       openModelUsage,
       assistantUpdatedAt,
       children,

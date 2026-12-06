@@ -1,5 +1,11 @@
 import { STATION_ORDER } from "../../contracts/board-snapshot";
-import type { BoardSnapshotV1, EventStatus, StationId, StationStatus } from "../../contracts/board-snapshot";
+import type {
+  BoardSnapshotV1,
+  EventStatus,
+  ModelActivityV1,
+  StationId,
+  StationStatus,
+} from "../../contracts/board-snapshot";
 import { createAgentOrbit } from "./agent-orbit";
 import { svgEl } from "./svg-util";
 
@@ -58,11 +64,12 @@ const clockSec = (ms: number): string => `${(ms / 1000).toFixed(3)}s`;
 // Тайминги оригинала (hooks/draw.ts, MIT) — перенесены вместе с функциями.
 const PULSE_MS = 800;
 /**
- * Каскад пульса (0.3.6): следующая частица стартует, когда лидер прошёл столько
- * пикселей пути. Задержка пересчитывается в миллисекунды по фактической длине
- * пути: `delayMs = offsetPx / pathLengthPx * PULSE_MS`.
+ * Ступень каскада. Буквално в оригинале `begin = k*45 - age` (draw.ts:70),
+ * что даёт зазор ~5.6–6.6 px на типовой спице (путь ~94–106 px, dur 800 мс).
+ * Пользователь выбрал 90 мс — заметное расстояние (~11–13 px); значение
+ * согласовано, поэтому берём 90. Возраст по-прежнему вычитается.
  */
-const PULSE_CASCADE_OFFSET_PX = 50;
+const PULSE_STAGGER_MS = 90;
 const RIPPLE_MS = 450;
 const GLOW_MS = 3200;
 const DONE_MS = 1100;
@@ -211,8 +218,10 @@ export interface MapStrings {
   readonly status: Readonly<Record<StationStatus, string>>;
   /** Точное состояние последнего события: работа/готово/ошибка/отказ/частично. */
   readonly eventStatus: Readonly<Record<EventStatus, string>>;
-  /** Подпись станции «Модель» в состоянии running. */
+  /** Подпись станции «Модель» в состоянии running (фолбэк без modelActivity). */
   readonly modelWriting: string;
+  /** Точные подписи активности модели: queue/thinking/writing/pause. */
+  readonly modelActivity: Readonly<Record<ModelActivityV1, string>>;
 }
 
 /** Завершение работы на станции: всего и с ошибкой/отказом. */
@@ -228,6 +237,11 @@ export interface MotionEnded {
 export interface BoardMotion {
   /** Число новых ключей событий по станциям в этой ревизии. */
   readonly started: Readonly<Record<StationId, number>>;
+  /**
+   * Время новейшего нового события станции (epoch-мс) для компенсации возраста
+   * пульса (как `age` в оригинале). null — возраст считать нулём.
+   */
+  readonly startedAt: Readonly<Record<StationId, number | null>>;
   /** События, перешедшие в terminal-статус (total) и в error/denied (errors). */
   readonly ended: Readonly<Record<StationId, MotionEnded>>;
   /** Станции с новым событием или сменой агрегата — акцент подсветки. */
@@ -253,6 +267,8 @@ export interface MapRenderOptions {
   readonly nowMs: number;
   /** Имя работающей модели для центра; null — локализованное «Модель». */
   readonly modelName: string | null;
+  /** Активность модели (queue/thinking/writing/pause); null — поля нет в снимке. */
+  readonly modelActivity: ModelActivityV1 | null;
   /**
    * Доля заполнения кольца контекста (min(N/D, 1)); null — кольцо не рисуем.
    * Только измеренное кольцо: «нет данных» не превращается в нулевую дугу.
@@ -323,6 +339,8 @@ export function computeMotion(
   if (previous.availability !== "ok" || next.availability !== "ok") return null;
 
   const { started, ended } = zeroMotion();
+  const startedAt = {} as Record<StationId, number | null>;
+  for (const id of STATION_ORDER) startedAt[id] = null;
   const previousStatus = new Map(previous.events.map((event) => [event.key, event.status]));
   const previousStation = new Map(previous.stations.map((station) => [station.id, station.status]));
   const changed = new Set<StationId>();
@@ -330,8 +348,13 @@ export function computeMotion(
   for (const event of next.events) {
     const before = previousStatus.get(event.key);
     if (before === undefined) {
-      // Новое событие: пополнение станции, пульс «туда».
+      // Новое событие: пополнение станции, пульс «туда». События хронологичны,
+      // поэтому последнее значение — новейшее время станции.
       started[event.station] += 1;
+      if (event.startedAt !== null) {
+        const at = Date.parse(event.startedAt);
+        if (Number.isFinite(at)) startedAt[event.station] = at;
+      }
       changed.add(event.station);
       continue;
     }
@@ -347,6 +370,7 @@ export function computeMotion(
 
   return {
     started,
+    startedAt,
     ended: ended as Record<StationId, MotionEnded>,
     changed,
     workBefore: previous.events.some((event) => event.status === "running"),
@@ -354,10 +378,39 @@ export function computeMotion(
   };
 }
 
+/**
+ * Синтетическое движение для ручного запуска пульса (клик по станции, 0.3.6):
+ * тот же путь эффектов, что и для нового события, — один пульс «туда» на станцию.
+ */
+export function manualPulseMotion(station: StationId): BoardMotion {
+  const { started, ended } = zeroMotion();
+  const startedAt = {} as Record<StationId, number | null>;
+  for (const id of STATION_ORDER) startedAt[id] = null;
+  started[station] = 1;
+  return {
+    started,
+    startedAt,
+    ended: ended as Record<StationId, MotionEnded>,
+    changed: new Set([station]),
+    workBefore: true,
+    workAfter: true,
+  };
+}
+
 /** Собирает SVG-карту из снимка. Текст — только из закрытых словарей подписей. */
 export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOptions): SVGSVGElement {
-  const { strings, motion, answerRing, reducedMotion, layout, width, nowMs, ringFraction, modelName } =
-    options;
+  const {
+    strings,
+    motion,
+    answerRing,
+    reducedMotion,
+    layout,
+    width,
+    nowMs,
+    ringFraction,
+    modelName,
+    modelActivity,
+  } = options;
   const statusById = new Map(snapshot.stations.map((station) => [station.id, station.status]));
   // Состояние узла — по последнему наблюдаемому событию станции (события в
   // снимке хронологические); без событий — «нет данных», а не «покой».
@@ -425,6 +478,9 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     // Последнее событие есть, но его состояние неизвестно — это «нет данных»,
     // а не «покой»: агрегат станции здесь не выдаём за наблюдение.
     if (last === "unknown") return strings.status.unknown;
+    // Точная подпись модели (0.3.7) — из modelActivity; без поля (старый
+    // снимок/нет данных) остаётся прежняя подпись «пишет ответ».
+    if (id === "model" && modelActivity !== null) return strings.modelActivity[modelActivity];
     if (id === "model" && last === "running") return strings.modelWriting;
     return strings.eventStatus[last];
   };
@@ -432,6 +488,13 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     const last = lastEventStatus.get(id);
     if (last === undefined) return `st-${stationStatus}`;
     return last === "unknown" ? "st-unknown" : `st-${last}`;
+  };
+  // Видимую подпись статуса не рисуем, когда состояние — unknown: неактивная
+  // станция без наблюдений и последнее событие с неизвестным статусом. Класс
+  // узла (стиль кольца, иконка) и всплывающая подсказка остаются прежними.
+  const nodeStateHidden = (id: StationId, stationStatus: StationStatus): boolean => {
+    const last = lastEventStatus.get(id);
+    return last === "unknown" || (last === undefined && stationStatus === "unknown");
   };
 
   const positions: Record<StationId, NodePoint> =
@@ -644,11 +707,11 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     return icon;
   };
 
-  // Пульс «туда» (0.3.4, как в оригинале): три кружка с хвостом летят от ядра
-  // к станции по линии спицы; цвет — CSS (.map-pulse / --error). Лидер (самый
-  // большой) стартует в 0, остальные — каскадом с задержкой по пиксельному сдвигу
-  // (0.3.6). Начало лидера всегда 0: событие, увиденное через опрос 2 с, должно
-  // долететь (осознанное отклонение от оригинала с поправкой на возраст).
+  // Пульс «туда» — как в оригинале (hooks/draw.ts:65-79): три кружка
+  // r=radius*(1-0.27k), begin=k*45-age, dur=PULSE_MS, пик прозрачности
+  // 1-0.36k (keyTimes 0;.82;1). Кружки выводятся от маленькой к большой,
+  // чтобы большая была сверху. Задержка — CSS animation-delay (SMIL begin в
+  // живом webview не работает), значение совпадает с оригиналом.
   const pulsePath = (a: Point, b: Point): string => `M${n1(a.x)} ${n1(a.y)}L${n1(b.x)} ${n1(b.y)}`;
   const pulseGroup = (
     station: StationId,
@@ -656,6 +719,7 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     b: Point,
     direction: "out" | "back",
     failed: boolean,
+    ageMs = 0,
   ): SVGGElement => {
     const classes = ["map-pulse", `map-pulse--${direction}`];
     if (station === "memory") classes.push("map-pulse--memory");
@@ -664,7 +728,7 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     const group = svgEl("g", {
       class: classes.join(" "),
       "data-pulse-path-length": n1(Math.hypot(b.x - a.x, b.y - a.y) || 1),
-      "data-pulse-offset-px": String(PULSE_CASCADE_OFFSET_PX),
+      "data-pulse-stagger-ms": String(PULSE_STAGGER_MS),
     }) as SVGGElement;
     if (direction === "back") {
       // Возврат — один кружок, без хвоста.
@@ -685,41 +749,31 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       group.append(dot);
       return group;
     }
-    const pathLengthPx = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-    /** Задержка ступени каскада: сдвиг в пикселях → доля длины пути → время. */
-    const cascadeDelayMs = (k: number): number =>
-      (PULSE_CASCADE_OFFSET_PX * k / pathLengthPx) * PULSE_MS;
-    for (let k = 0; k < 3; k += 1) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    for (let k = 2; k >= 0; k -= 1) {
       const peak = n1(1 - 0.36 * k);
-      const delayMs = cascadeDelayMs(k);
-      const begin = k === 0 ? "0s" : clockSec(delayMs);
+      const delayMs = PULSE_STAGGER_MS * k - ageMs;
       const dot = svgEl("circle", {
+        cx: n1(a.x),
+        cy: n1(a.y),
         r: n1(3.8 * (1 - 0.27 * k)),
         opacity: "0",
         "data-pulse-index": String(k),
         "data-pulse-delay-ms": n1(delayMs),
-        "data-pulse-offset-px": n1(PULSE_CASCADE_OFFSET_PX * k),
       });
-      dot.append(
-        svgEl("animateMotion", { path: pulsePath(a, b), begin, dur: clockSec(PULSE_MS), fill: "freeze" }),
-      );
-      dot.append(
-        svgEl("animate", {
-          attributeName: "opacity",
-          values: `${peak};${peak};0`,
-          keyTimes: "0;.82;1",
-          begin,
-          dur: clockSec(PULSE_MS),
-          fill: "freeze",
-        }),
-      );
+      dot.style.setProperty("--lm-pulse-dx", `${n1(dx)}px`);
+      dot.style.setProperty("--lm-pulse-dy", `${n1(dy)}px`);
+      dot.style.setProperty("--lm-pulse-peak", peak);
+      dot.style.animation = `lm-pulse-move ${clockSec(PULSE_MS)} linear 1 forwards`;
+      dot.style.animationDelay = `${n1(delayMs)}ms`;
       group.append(dot);
     }
     return group;
   };
 
-  /** Рябь в точке прилёта — в момент прилёта (PULSE_MS). */
-  const rippleCircle = (at: Point, nodeRadiusValue: number, failed: boolean): SVGCircleElement => {
+  /** Рябь в точке прилёта — в момент прилёта лидера (как `PULSE_MS - age`). */
+  const rippleCircle = (at: Point, nodeRadiusValue: number, failed: boolean, ageMs = 0): SVGCircleElement => {
     const circle = svgEl("circle", {
       class: failed ? "map-ripple map-ripple--error" : "map-ripple",
       cx: n1(at.x),
@@ -727,11 +781,12 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       r: n1(nodeRadiusValue),
       opacity: "0",
     }) as SVGCircleElement;
+    const begin = clockSec(PULSE_MS - ageMs);
     circle.append(
       svgEl("animate", {
         attributeName: "r",
         values: `${n1(nodeRadiusValue)};${n1(nodeRadiusValue + 11)}`,
-        begin: clockSec(PULSE_MS),
+        begin,
         dur: clockSec(RIPPLE_MS),
         fill: "freeze",
       }),
@@ -740,7 +795,7 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       svgEl("animate", {
         attributeName: "opacity",
         values: ".7;0",
-        begin: clockSec(PULSE_MS),
+        begin,
         dur: clockSec(RIPPLE_MS),
         fill: "freeze",
       }),
@@ -1114,14 +1169,16 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     name.textContent = displayName;
     group.append(name);
 
-    const statusText = svgEl("text", {
-      class: `map-node-status${isCore ? " map-core-status" : ""}`,
-      x: String(labelX),
-      y: String(statusY),
-      "text-anchor": labelAnchor,
-    });
-    statusText.textContent = nodeState(id, status);
-    group.append(statusText);
+    if (!nodeStateHidden(id, status)) {
+      const statusText = svgEl("text", {
+        class: `map-node-status${isCore ? " map-core-status" : ""}`,
+        x: String(labelX),
+        y: String(statusY),
+        "text-anchor": labelAnchor,
+      });
+      statusText.textContent = nodeState(id, status);
+      group.append(statusText);
+    }
 
     nodes.append(group);
   }
@@ -1159,12 +1216,16 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
   if (motion !== null && !reducedMotion) {
     for (const id of STATION_ORDER) {
       const geo = pulseGeometry(id);
+      // Компенсация возраста (как `age` в оригинале): событие, увиденное через
+      // опрос, продолжает полёт, а не начинает его заново.
+      const startedAt = motion.startedAt[id];
+      const ageMs = startedAt === null || startedAt === undefined ? 0 : Math.max(0, nowMs - startedAt);
       const outCount = Math.min(motion.started[id], 3);
       for (let index = 0; index < outCount; index += 1) {
         const lane = (index - (outCount - 1) / 2) * 5;
         const [a, b] = asidePoints(geo.from, geo.to, lane);
-        effects.append(pulseGroup(id, a, b, "out", false));
-        effects.append(rippleCircle(geo.rim, radius, false));
+        effects.append(pulseGroup(id, a, b, "out", false, ageMs));
+        effects.append(rippleCircle(geo.rim, radius, false, ageMs));
         effects.append(beamLine(geo.from, geo.to, false));
       }
       const ended = motion.ended[id];

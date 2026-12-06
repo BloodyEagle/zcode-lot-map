@@ -138,7 +138,7 @@ const t = (step) => BASE + step * 1000;
  *  Один и тот же список кормит CREATE TABLE, INSERT и частичные схемы. */
 const MODEL_USAGE_COLUMNS = [
   "id", "session_id", "turn_id", "query_source", "provider_id", "model_id",
-  "mode", "status", "started_at", "completed_at", "input_tokens", "output_tokens",
+  "mode", "status", "started_at", "first_token_at", "completed_at", "input_tokens", "output_tokens",
 ];
 const MODEL_USAGE_COLUMN_TYPES = {
   id: "TEXT PRIMARY KEY",
@@ -150,6 +150,7 @@ const MODEL_USAGE_COLUMN_TYPES = {
   mode: "TEXT",
   status: "TEXT",
   started_at: "INTEGER",
+  first_token_at: "INTEGER",
   completed_at: "INTEGER",
   input_tokens: "INTEGER",
   output_tokens: "INTEGER",
@@ -165,9 +166,35 @@ const MODEL_USAGE_VALUE_KEYS = {
   mode: "mode",
   status: "status",
   started_at: "started",
+  first_token_at: "firstToken",
   completed_at: "completed",
   input_tokens: "inputTokens",
   output_tokens: "outputTokens",
+};
+
+/** Схема turn_usage (0010_usage_observability): только поля, которые читает
+ *  адаптер. Первичный ключ — как в реальной схеме. */
+const TURN_USAGE_COLUMNS = [
+  "session_id", "turn_id", "status", "started_at", "first_model_start_at",
+  "first_token_at", "completed_at",
+];
+const TURN_USAGE_COLUMN_TYPES = {
+  session_id: "TEXT NOT NULL",
+  turn_id: "TEXT",
+  status: "TEXT",
+  started_at: "INTEGER",
+  first_model_start_at: "INTEGER",
+  first_token_at: "INTEGER",
+  completed_at: "INTEGER",
+};
+const TURN_USAGE_VALUE_KEYS = {
+  session_id: "sessionId",
+  turn_id: "turnId",
+  status: "status",
+  started_at: "started",
+  first_model_start_at: "firstModelStart",
+  first_token_at: "firstToken",
+  completed_at: "completed",
 };
 
 /** Схема снимена с реальной БД 4.0.0 (schema v176): только нужные колонки,
@@ -230,6 +257,16 @@ CREATE TABLE model_usage (
 );
 CREATE INDEX model_usage_session_turn_idx ON model_usage(session_id, turn_id);
 CREATE INDEX model_usage_query_source_idx ON model_usage(query_source);
+CREATE TABLE turn_usage (
+  ${TURN_USAGE_COLUMNS.map((column) => `${column} ${TURN_USAGE_COLUMN_TYPES[column]}`).join(",\n  ")},
+  PRIMARY KEY (session_id, turn_id)
+);
+CREATE TABLE session_runtime_presence (
+  session_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  process_id INTEGER NOT NULL,
+  PRIMARY KEY (session_id, owner_id)
+);
 `;
 
 function openDb(path, journal) {
@@ -244,6 +281,14 @@ function addSession(db, { id, taskType, parentId, directory, title, created, upd
   db.prepare(
     "INSERT INTO session (id, project_id, workspace_id, parent_id, directory, title, time_created, time_updated, task_type, last_outcome) VALUES (?,NULL,NULL,?,?,?,?,?,?,?)",
   ).run(id, parentId ?? null, directory ?? null, title ?? null, created, updated, taskType, lastOutcome ?? null);
+}
+
+/** Признак «runtime сессии жив» — как хост пишет в session_runtime_presence.
+ *  owner_id синтетический (без UUID), в снимок не читается. */
+function addPresence(db, sessionId) {
+  db.prepare(
+    "INSERT INTO session_runtime_presence (session_id, owner_id, process_id) VALUES (?,?,?)",
+  ).run(sessionId, "synth-owner", 4242);
 }
 
 function addMessage(db, { id, sessionId, sequence, role, time, synthetic, text, extra }) {
@@ -439,11 +484,21 @@ const insertModelUsage = (db, row) => {
   ).run(...values);
 };
 
-// F1: запрос в полёте (открытая старая строка не старше 30 минут), сообщение старое.
+const insertTurnUsage = (db, row) => {
+  const values = TURN_USAGE_COLUMNS.map((column) => {
+    const key = TURN_USAGE_VALUE_KEYS[column];
+    return row[key] ?? null;
+  });
+  db.prepare(
+    `INSERT INTO turn_usage (${TURN_USAGE_COLUMNS.join(", ")}) VALUES (${TURN_USAGE_COLUMNS.map(() => "?").join(", ")})`,
+  ).run(...values);
+};
+
+// F1: запрос в полёте (открытая строка с первым токеном), сообщение старое.
 addSession(db1, { id: F1, taskType: "interactive", directory: DIR_ONE, title: "synth-live-f1", created: t(3400), updated: NOW });
 addMessage(db1, { id: "msg-l1-u", sessionId: F1, sequence: 1, role: "user", time: t(3401) });
 addMessage(db1, { id: "msg-l1-a", sessionId: F1, sequence: 2, role: "assistant", time: t(3402) });
-insertModelUsage(db1, { id: "mu-l1-open", sessionId: F1, status: "running", started: NOW - 120_000, completed: null });
+insertModelUsage(db1, { id: "mu-l1-open", sessionId: F1, status: "running", started: NOW - 120_000, firstToken: NOW - 119_000, completed: null });
 
 // F2: свежее обновление assistant-сообщения и его части, без строки в полёте.
 addSession(db1, { id: F2, taskType: "interactive", directory: DIR_ONE, title: "synth-live-f2", created: t(3410), updated: NOW });
@@ -469,6 +524,123 @@ addMessage(db1, { id: "msg-l5-u", sessionId: F5, sequence: 1, role: "user", time
 addMessage(db1, { id: "msg-l5-a", sessionId: F5, sequence: 2, role: "assistant", time: t(3442) });
 insertModelUsage(db1, { id: "mu-l5-done", sessionId: F5, status: "completed", started: NOW - 600_000, completed: NOW - 590_000 });
 addToolUsage(db1, { id: "tu-l5-own", sessionId: F5, callId: "call-l5-own", tool: "mcp__plugin_lot-map_board__get_board", status: "running", started: NOW - 1_000 });
+
+// --- 0.3.7: точнее «модель думает/генерирует» (turn_usage/first_token_at) ---
+// Приоритет источников: turn_usage → model_usage → свежесть assistant/частей.
+// Очередь/до-первого-токена (first_token_at IS NULL дольше MODEL_QUEUE_MS) —
+// не генерация, и заполнитель «между шагами» подавляется. Часы — те же NOW.
+const MT_QUEUE = "sess-g4-MODEL-thinking-queue";
+const MT_GENERATING = "sess-g4-MODEL-thinking-generating";
+const MT_THINKING = "sess-g4-MODEL-thinking-reasoning";
+const MT_THINKING_LONG = "sess-g4-MODEL-thinking-long";
+const MT_THINKING_USAGE = "sess-g4-MODEL-thinking-usage";
+const MT_QUEUE_GRACE = "sess-g4-MODEL-queue-grace";
+const MT_TERMINAL_USAGE = "sess-g4-MODEL-terminal-usage";
+const MT_PAUSE = "sess-g4-MODEL-thinking-pause";
+const MT_SERVICE = "sess-g4-MODEL-thinking-service";
+const MT_TURN_DONE = "sess-g4-MODEL-thinking-turn-done";
+const MT_TURN_DONE_PARTS = "sess-g4-MODEL-thinking-turn-done-parts";
+const MT_TOKEN_FRESH = "sess-g4-MODEL-thinking-token-fresh";
+const MT_TOKEN_STALE = "sess-g4-MODEL-thinking-token-stale";
+const MT_TOKEN_STALE_OPEN = "sess-g4-MODEL-thinking-token-stale-open";
+const MT_TURN_PRIORITY = "sess-g4-MODEL-thinking-turn-priority";
+
+// Запрос в очереди: started есть, first_token_at нет, свежий user-триггер.
+// Не running, и заполнитель «между шагами» не выдаётся.
+addSession(db1, { id: MT_QUEUE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-queue", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtq-u", sessionId: MT_QUEUE, sequence: 1, role: "user", time: NOW - 60_000 });
+addMessage(db1, { id: "msg-mtq-a", sessionId: MT_QUEUE, sequence: 2, role: "assistant", time: NOW - 61_000 });
+insertTurnUsage(db1, { sessionId: MT_QUEUE, turnId: "mt-queue", status: "running", started: NOW - 120_000 });
+
+// Реальная генерация: первый токен свежий, части не обновлялись.
+addSession(db1, { id: MT_GENERATING, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-generating", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtg-u", sessionId: MT_GENERATING, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtg-a", sessionId: MT_GENERATING, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertTurnUsage(db1, { sessionId: MT_GENERATING, turnId: "mt-generating", status: "running", started: NOW - 120_000, firstModelStart: NOW - 119_000, firstToken: NOW - 100_000 });
+
+// Модель стартовала (first_model_start_at свежий), токена ещё нет — разогрев,
+// а не очередь: окно считается от старта модели.
+addSession(db1, { id: MT_THINKING, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-reasoning", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mth-u", sessionId: MT_THINKING, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mth-a", sessionId: MT_THINKING, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertTurnUsage(db1, { sessionId: MT_THINKING, turnId: "mt-reasoning", status: "running", started: NOW - 120_000, firstModelStart: NOW - 20_000 });
+
+// Долгий reasoning: модель стартовала 6 минут назад, токена ещё нет. Раньше
+// (0.3.7) гасилось как очередь через 30 с — теперь thinking, работа.
+addSession(db1, { id: MT_THINKING_LONG, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-thinking-long", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mthl-u", sessionId: MT_THINKING_LONG, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mthl-a", sessionId: MT_THINKING_LONG, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertTurnUsage(db1, { sessionId: MT_THINKING_LONG, turnId: "mt-thinking-long", status: "running", started: NOW - 120_000, firstModelStart: NOW - 360_000 });
+
+// Thinking без turn_usage: открытая running-строка model_usage без первого
+// токена — работа (безопасный вариант), а не очередь.
+addSession(db1, { id: MT_THINKING_USAGE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-thinking-usage", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mthu-u", sessionId: MT_THINKING_USAGE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mthu-a", sessionId: MT_THINKING_USAGE, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertModelUsage(db1, { id: "mu-mthu-open", sessionId: MT_THINKING_USAGE, status: "running", started: NOW - 360_000 });
+
+// Грейс старта: ход начался 10 с назад, модель ещё не стартовала — рано считать
+// очередью, поэтому работа.
+addSession(db1, { id: MT_QUEUE_GRACE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-queue-grace", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtqg-u", sessionId: MT_QUEUE_GRACE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtqg-a", sessionId: MT_QUEUE_GRACE, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertTurnUsage(db1, { sessionId: MT_QUEUE_GRACE, turnId: "mt-queue-grace", status: "running", started: NOW - 10_000 });
+
+// Терминальный статус model_usage при completed_at IS NULL: запрос завершён —
+// работы нет.
+addSession(db1, { id: MT_TERMINAL_USAGE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-terminal-usage", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mttu-u", sessionId: MT_TERMINAL_USAGE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mttu-a", sessionId: MT_TERMINAL_USAGE, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertModelUsage(db1, { id: "mu-mttu-err", sessionId: MT_TERMINAL_USAGE, status: "error", started: NOW - 120_000 });
+
+// Пауза между шагами: запроса нет, свежий user-триггер — заполнитель running.
+addSession(db1, { id: MT_PAUSE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-pause", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtp-u", sessionId: MT_PAUSE, sequence: 1, role: "user", time: NOW - 60_000 });
+addMessage(db1, { id: "msg-mtp-a", sessionId: MT_PAUSE, sequence: 2, role: "assistant", time: NOW - 61_000 });
+
+// Служебный источник (compact) не работа модели: открытая строка игнорируется.
+addSession(db1, { id: MT_SERVICE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-service", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mts-u", sessionId: MT_SERVICE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mts-a", sessionId: MT_SERVICE, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertModelUsage(db1, { id: "mu-mts-open", sessionId: MT_SERVICE, querySource: "compact", status: "running", started: NOW - 120_000 });
+
+// Терминальный ход (cancelled) — done.
+addSession(db1, { id: MT_TURN_DONE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-turn-done", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtd-u", sessionId: MT_TURN_DONE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtd-a", sessionId: MT_TURN_DONE, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertTurnUsage(db1, { sessionId: MT_TURN_DONE, turnId: "mt-turn-done", status: "cancelled", started: NOW - 300_000, completed: NOW - 200_000 });
+
+// Терминальный ход, но свежие части (хвост стриминга) — ещё running.
+addSession(db1, { id: MT_TURN_DONE_PARTS, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-turn-done-parts", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtdp-u", sessionId: MT_TURN_DONE_PARTS, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtdp-a", sessionId: MT_TURN_DONE_PARTS, sequence: 2, role: "assistant", time: NOW - 1_000 });
+insertTurnUsage(db1, { sessionId: MT_TURN_DONE_PARTS, turnId: "mt-turn-done-parts", status: "cancelled", started: NOW - 300_000, completed: NOW - 200_000 });
+
+// Первый токен свежий (4 мин) — генерация, даже без свежих частей.
+addSession(db1, { id: MT_TOKEN_FRESH, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-token-fresh", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtf-u", sessionId: MT_TOKEN_FRESH, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtf-a", sessionId: MT_TOKEN_FRESH, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertModelUsage(db1, { id: "mu-mtf-open", sessionId: MT_TOKEN_FRESH, status: "running", started: NOW - 240_000, firstToken: NOW - 240_000 });
+
+// Открытая running-строка старше окна thinking (31 мин) — признак гаснет.
+addSession(db1, { id: MT_TOKEN_STALE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-token-stale", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtsl-u", sessionId: MT_TOKEN_STALE, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtsl-a", sessionId: MT_TOKEN_STALE, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertModelUsage(db1, { id: "mu-mtsl-open", sessionId: MT_TOKEN_STALE, status: "running", started: NOW - 31 * 60_000, firstToken: NOW - 31 * 60_000 });
+
+// Первый токен старше 5 мин, но запрос открыт и свежий (6.7 мин) — работа
+// (безопасный вариант: открытая running-строка = работа).
+addSession(db1, { id: MT_TOKEN_STALE_OPEN, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-token-stale-open", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtslo-u", sessionId: MT_TOKEN_STALE_OPEN, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtslo-a", sessionId: MT_TOKEN_STALE_OPEN, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertModelUsage(db1, { id: "mu-mtslo-open", sessionId: MT_TOKEN_STALE_OPEN, status: "running", started: NOW - 400_000, firstToken: NOW - 400_000 });
+
+// Терминальный turn_usage не гасит более свежий открытый model_usage.
+addSession(db1, { id: MT_TURN_PRIORITY, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-turn-priority", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mtpriority-u", sessionId: MT_TURN_PRIORITY, sequence: 1, role: "user", time: NOW - 600_000 });
+addMessage(db1, { id: "msg-mtpriority-a", sessionId: MT_TURN_PRIORITY, sequence: 2, role: "assistant", time: NOW - 599_000 });
+insertTurnUsage(db1, { sessionId: MT_TURN_PRIORITY, turnId: "mt-turn-priority", status: "completed", started: NOW - 300_000, completed: NOW - 200_000 });
+insertModelUsage(db1, { id: "mu-mtpriority-open", sessionId: MT_TURN_PRIORITY, status: "running", started: NOW - 60_000, firstToken: NOW - 59_000 });
 
 // Синтетический ход, который живой writer добавит в A во время проверки.
 const LIVE_MARKER_MSG = "msg-a-live-marker";
@@ -625,6 +797,12 @@ const DETAIL_CASES = [
   { slug: "write", tool: "Write", input: { file_path: "src/index.ts", content: CANARIES.toolOutput } },
   { slug: "edit", tool: "Edit", input: { path: "docs/readme.md", old_string: CANARIES.prompt, new_string: CANARIES.prompt } },
   { slug: "fetch", tool: "WebFetch", input: { url: "https://example.com/docs?x=1" } },
+  // 0.3.7 (hostOf из апстрима): двусмысленный адрес — только схема, hostless —
+  // своя схема. Хост/логин/пароль/путь не выходят в подпись.
+  { slug: "fetch-ambiguous", tool: "WebFetch", input: { url: "https://example.com:/users/@hunter2" } },
+  { slug: "fetch-userinfo", tool: "WebFetch", input: { url: "https://user:p?a=1@host.example/?email=alice@secret.internal" } },
+  { slug: "fetch-mailto", tool: "WebFetch", input: { url: "mailto:alice@secret.internal" } },
+  { slug: "fetch-data", tool: "WebFetch", input: { url: "data:text/plain,hello" } },
   { slug: "agent", tool: "Agent", input: { description: "Review the diff", prompt: CANARIES.prompt } },
   { slug: "skill", tool: "Skill", input: { skill: "teach", name: "other-name" } },
   { slug: "grep", tool: "Grep", input: { pattern: CANARIES.prompt, path: "src" } },
@@ -792,6 +970,71 @@ addSession(db1, { id: AG_MIX_RUN, taskType: "subagent_child", parentId: AG_MIX, 
 addSession(db1, { id: AG_EPOCH, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-epoch", created: NOW - 3_600_000, updated: NOW });
 addSession(db1, { id: AG_EPOCH_C, taskType: "subagent_child", parentId: AG_EPOCH, directory: DIR_ONE, title: "synth-agents-epoch-c", created: NOW - 4_000_000, updated: NOW - 3_900_000 });
 
+// --- 1D: перезапуск после исхода. Хост не очищает session.last_outcome при
+//  повторном запуске той же сессии. Два независимых признака «снова работает»:
+//  живая runtime-строка (session_runtime_presence) и персистентная активность
+//  самого ребёнка новее terminal-записи (message/part/tool_usage). ---
+const AG_RESTART = "sess-g4-AGENTS-restart";
+const AG_RESTART_C = "sess-g4-AGENTS-restart-c";
+const AG_RESTART_LIVE = "sess-g4-AGENTS-restart-live";
+const AG_RESTART_LIVE_C = "sess-g4-AGENTS-restart-live-c";
+const AG_RESTART_ACT = "sess-g4-AGENTS-restart-act";
+const AG_RESTART_ACT_C = "sess-g4-AGENTS-restart-act-c";
+const AG_TWO_RESTART = "sess-g4-AGENTS-two-restart";
+const AG_TWO_RESTART_RUN = "sess-g4-AGENTS-two-restart-run";
+const AG_TWO_RESTART_ERR = "sess-g4-AGENTS-two-restart-err";
+const AG_STALE_ACT = "sess-g4-AGENTS-stale-act";
+const AG_STALE_ACT_C = "sess-g4-AGENTS-stale-act-c";
+// Контроль: без присутствия и без новой активности исход терминален.
+addSession(db1, { id: AG_RESTART, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-restart", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_RESTART_C, taskType: "subagent_child", parentId: AG_RESTART, directory: DIR_ONE, title: "synth-agents-restart-c", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "error" });
+// Присутствие: runtime жив — running.
+addSession(db1, { id: AG_RESTART_LIVE, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-restart-live", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_RESTART_LIVE_C, taskType: "subagent_child", parentId: AG_RESTART_LIVE, directory: DIR_ONE, title: "synth-agents-restart-live-c", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "error" });
+addPresence(db1, AG_RESTART_LIVE_C);
+// Активность: message ребёнка новее time_updated — running.
+addSession(db1, { id: AG_RESTART_ACT, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-restart-act", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_RESTART_ACT_C, taskType: "subagent_child", parentId: AG_RESTART_ACT, directory: DIR_ONE, title: "synth-agents-restart-act-c", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "error" });
+addMessage(db1, { id: "msg-agrestart-act", sessionId: AG_RESTART_ACT_C, sequence: 1, role: "assistant", time: NOW - 30_000 });
+// Два активных: обычный running + перезапуск после error по активности.
+addSession(db1, { id: AG_TWO_RESTART, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-two-restart", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_TWO_RESTART_RUN, taskType: "subagent_child", parentId: AG_TWO_RESTART, directory: DIR_ONE, title: "synth-agents-two-restart-run", created: NOW - 120_000, updated: NOW - 60_000 });
+addSession(db1, { id: AG_TWO_RESTART_ERR, taskType: "subagent_child", parentId: AG_TWO_RESTART, directory: DIR_ONE, title: "synth-agents-two-restart-err", created: NOW - 300_000, updated: NOW - 90_000, lastOutcome: "error" });
+addMessage(db1, { id: "msg-agtwo-restart", sessionId: AG_TWO_RESTART_ERR, sequence: 1, role: "assistant", time: NOW - 30_000 });
+// Старый NULL без активности — unknown; свежая активность ребёнка — running.
+addSession(db1, { id: AG_STALE_ACT, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-stale-act", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_STALE_ACT_C, taskType: "subagent_child", parentId: AG_STALE_ACT, directory: DIR_ONE, title: "synth-agents-stale-act-c", created: NOW - 40 * 60_000, updated: NOW - 31 * 60_000 });
+addMessage(db1, { id: "msg-agstale-act", sessionId: AG_STALE_ACT_C, sequence: 1, role: "assistant", time: NOW - 60_000 });
+// Последовательность error → работа → done на одной сессии: стартовое состояние —
+// error без turn_usage и новой активности; шаги «работа» и «done» добавляет
+// проверка через мутацию БД (как хост пишет message + turn_usage).
+const AG_ERR_SEQ = "sess-g4-AGENTS-err-seq";
+const AG_ERR_SEQ_C = "sess-g4-AGENTS-err-seq-c";
+addSession(db1, { id: AG_ERR_SEQ, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-err-seq", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_ERR_SEQ_C, taskType: "subagent_child", parentId: AG_ERR_SEQ, directory: DIR_ONE, title: "synth-agents-err-seq-c", created: NOW - 300_000, updated: NOW - 120_000, lastOutcome: "error" });
+
+// Перезапуск после completed (без ошибки): message трогает time_updated до
+// своего времени, поэтому «активность новее time_updated» не срабатывает;
+// отличие от свежего done даёт только turn_usage.completed_at прошлого хода.
+const AG_RESTART_DONE = "sess-g4-AGENTS-restart-done";
+const AG_RESTART_DONE_C = "sess-g4-AGENTS-restart-done-c";
+addSession(db1, { id: AG_RESTART_DONE, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-restart-done", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_RESTART_DONE_C, taskType: "subagent_child", parentId: AG_RESTART_DONE, directory: DIR_ONE, title: "synth-agents-restart-done-c", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "completed" });
+addMessage(db1, { id: "msg-agrestart-done", sessionId: AG_RESTART_DONE_C, sequence: 1, role: "user", time: NOW - 60_000 });
+insertTurnUsage(db1, { sessionId: AG_RESTART_DONE_C, turnId: "turn-agrestart-done", status: "completed", started: NOW - 300_000, completed: NOW - 300_000 });
+
+// Два перезапуска: один после completed, второй после error — оба running.
+const AG_TWO_RESTART2 = "sess-g4-AGENTS-two-restart2";
+const AG_TWO_RESTART2_DONE = "sess-g4-AGENTS-two-restart2-done";
+const AG_TWO_RESTART2_ERR = "sess-g4-AGENTS-two-restart2-err";
+addSession(db1, { id: AG_TWO_RESTART2, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-two-restart2", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG_TWO_RESTART2_DONE, taskType: "subagent_child", parentId: AG_TWO_RESTART2, directory: DIR_ONE, title: "synth-agents-two-restart2-done", created: NOW - 300_000, updated: NOW - 60_000, lastOutcome: "completed" });
+addMessage(db1, { id: "msg-agtwo-restart2-done", sessionId: AG_TWO_RESTART2_DONE, sequence: 1, role: "user", time: NOW - 60_000 });
+insertTurnUsage(db1, { sessionId: AG_TWO_RESTART2_DONE, turnId: "turn-agtwo-restart2-done", status: "completed", started: NOW - 300_000, completed: NOW - 300_000 });
+addSession(db1, { id: AG_TWO_RESTART2_ERR, taskType: "subagent_child", parentId: AG_TWO_RESTART2, directory: DIR_ONE, title: "synth-agents-two-restart2-err", created: NOW - 300_000, updated: NOW - 30_000, lastOutcome: "error" });
+addMessage(db1, { id: "msg-agtwo-restart2-err", sessionId: AG_TWO_RESTART2_ERR, sequence: 1, role: "user", time: NOW - 30_000 });
+insertTurnUsage(db1, { sessionId: AG_TWO_RESTART2_ERR, turnId: "turn-agtwo-restart2-err", status: "error", started: NOW - 300_000, completed: NOW - 300_000 });
+
 // --- 1C: заполнитель «модель думает» при терминальных исходах ребёнка ---
 // interrupted/error не подавляют валидный отдельный триггер (R2 от tool), но сами
 // не создают заполнитель; completed по-прежнему запускает R2. Свежего
@@ -849,7 +1092,8 @@ for (const [id, title] of [
 // Открытый служебный с отличимым model_id и без иных признаков работы.
 insertModelUsage(db1, { id: "mu-svc-open", sessionId: MS_SVC_OPEN, querySource: "session_title", modelId: "svc-open-model", status: "running", started: NOW - 120_000 });
 // Более свежий служебный рядом с открытым main_turn: вытеснять нельзя.
-insertModelUsage(db1, { id: "mu-svc-fresh-main", sessionId: MS_SVC_FRESH, querySource: "main_turn", modelId: "main-open-model", status: "running", started: NOW - 600_000 });
+// first_token_at свежий — иначе по правилу 0.3.7 строка считалась бы очередью.
+insertModelUsage(db1, { id: "mu-svc-fresh-main", sessionId: MS_SVC_FRESH, querySource: "main_turn", modelId: "main-open-model", status: "running", started: NOW - 600_000, firstToken: NOW - 100_000 });
 insertModelUsage(db1, { id: "mu-svc-fresh-svc", sessionId: MS_SVC_FRESH, querySource: "session_title", modelId: "svc-newer-model", status: "running", started: NOW - 120_000 });
 // Завершённый служебный с другим input_tokens не должен менять кольцо.
 insertModelUsage(db1, { id: "mu-svc-ring-main", sessionId: MS_SVC_DONE_RING, querySource: "main_turn", modelId: "ring-main-model", status: "completed", started: NOW - 600_000, completed: NOW - 590_000, inputTokens: 4000, outputTokens: 10 });
@@ -903,8 +1147,8 @@ const NS_OPEN = "sess-g4-NOSRC-open";
 addSession(dbNoSource, { id: NS_OPEN, taskType: "interactive", directory: DIR_ONE, title: "synth-nosrc-open", created: NOW - 600_000, updated: NOW });
 addMessage(dbNoSource, { id: "msg-ns-u", sessionId: NS_OPEN, sequence: 1, role: "user", time: NOW - 600_000 });
 addMessage(dbNoSource, { id: "msg-ns-a", sessionId: NS_OPEN, sequence: 2, role: "assistant", time: NOW - 500_000 });
-dbNoSource.prepare("INSERT INTO model_usage (id, session_id, turn_id, provider_id, model_id, mode, status, started_at, completed_at, input_tokens, output_tokens) VALUES (?,?,NULL,NULL,?,NULL,'running',?,NULL,100,10)")
-  .run("mu-ns-open", NS_OPEN, "ns-open-model", NOW - 120_000);
+dbNoSource.prepare("INSERT INTO model_usage (id, session_id, turn_id, provider_id, model_id, mode, status, started_at, first_token_at, completed_at, input_tokens, output_tokens) VALUES (?,?,NULL,NULL,?,NULL,'running',?,?,NULL,100,10)")
+  .run("mu-ns-open", NS_OPEN, "ns-open-model", NOW - 120_000, NOW - 100_000);
 dbNoSource.close();
 
 // Без input_tokens: открытый запрос работает, но кольцо не собирается.
@@ -949,6 +1193,7 @@ const RING_CONTROL_VALUES = {
   mode: RING_CONTROL.mode,
   status: RING_CONTROL.status,
   started_at: RING_CONTROL.startedAt,
+  first_token_at: null,
   completed_at: RING_CONTROL.completedAt,
   input_tokens: RING_CONTROL.inputTokens,
   output_tokens: RING_CONTROL.outputTokens,
@@ -1134,9 +1379,20 @@ const manifest = {
     AG_GAP_OPEN_C, AG_GAP_DONE_C,
     AG_STOP, AG_ERR, AG_STOP_IDLE, AG_ERR_ATT, AG_MIX, AG_EPOCH,
     AG_STOP_C, AG_ERR_C, AG_STOP_IDLE_C, AG_ERR_ATT_C, AG_MIX_STOP, AG_MIX_RUN, AG_EPOCH_C,
+    AG_RESTART, AG_RESTART_C, AG_RESTART_LIVE, AG_RESTART_LIVE_C,
+    AG_RESTART_ACT, AG_RESTART_ACT_C,
+    AG_TWO_RESTART, AG_TWO_RESTART_RUN, AG_TWO_RESTART_ERR,
+    AG_STALE_ACT, AG_STALE_ACT_C,
+    AG_ERR_SEQ, AG_ERR_SEQ_C,
+    AG_RESTART_DONE, AG_RESTART_DONE_C,
+    AG_TWO_RESTART2, AG_TWO_RESTART2_DONE, AG_TWO_RESTART2_ERR,
     GX_STOP_TRIGGER, GX_STOP_TRIGGER_C, GX_ERR_TRIGGER, GX_ERR_TRIGGER_C,
     GX_STOP_ONLY, GX_STOP_ONLY_C, GX_ERR_ONLY, GX_ERR_ONLY_C,
     MS_SVC_OPEN, MS_SVC_FRESH, MS_SVC_DONE_RING,
+    MT_QUEUE, MT_GENERATING, MT_THINKING, MT_THINKING_LONG, MT_THINKING_USAGE,
+    MT_QUEUE_GRACE, MT_TERMINAL_USAGE, MT_PAUSE, MT_SERVICE,
+    MT_TURN_DONE, MT_TURN_DONE_PARTS, MT_TOKEN_FRESH, MT_TOKEN_STALE, MT_TOKEN_STALE_OPEN,
+    MT_TURN_PRIORITY,
     NS_OPEN, RM_DONE,
     busy: "sess-g4-BUSY",
     wal: "sess-g4-WAL",

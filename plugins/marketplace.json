@@ -1,10 +1,10 @@
 {
-  "name": "dev-zcode-lot-map",
+  "name": "zcode-lot-map",
   "plugins": [
     {
       "name": "lot-map",
       "source": "./lot-map",
-      "version": "0.3.6",
+      "version": "0.3.7",
       "displayName": "lot-map",
       "description": "Metadata of the current chat next to the chat. Graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
       "displayName_i18n": { "ru": "lot-map" },

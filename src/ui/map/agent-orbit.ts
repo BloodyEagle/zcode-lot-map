@@ -18,6 +18,12 @@ import { svgEl } from "./svg-util";
  * и nowMs, поэтому одновременные агенты не синхронизируются; reduce — статичное
  * выражение без анимаций. Цвет тела — из палитры ZCode, без одинаковых у
  * одновременных агентов.
+ *
+ * 0.3.6-фикс: выражение/движение переключает CSS-цикл, а не перерисовка SVG.
+ * В живом хосте снимок стабилен (ревизия растёт только при смене содержимого),
+ * поэтому data-expression, посчитанный при рендере, замирает на одном ролике.
+ * На каждый аватар генерируются свои keyframes по перестановке и animation-delay
+ * из фазы: цикл идёт от часов страницы, офф-ДОМ и без таймеров.
  */
 
 const TAU = Math.PI * 2;
@@ -146,6 +152,44 @@ function faceClipAt(order: readonly number[], phaseMs: number, nowMs: number): F
   return FACE_CLIPS[order[order.length - 1]];
 }
 
+/**
+ * Keyframes одного ролика: виден только в своём сегменте цикла. Границы сегмента
+ * зависят от перестановки, поэтому keyframes генерируются на аватар (index).
+ * Короткий (2 мс) fade на границе не даёт двум выражениям быть видимыми вместе.
+ */
+function faceCycleKeyframes(name: string, clipIndex: number, order: readonly number[]): string {
+  let start = 0;
+  let end = 0;
+  let acc = 0;
+  for (const index of order) {
+    const ms = FACE_CLIPS[index].ms;
+    if (index === clipIndex) {
+      start = acc;
+      end = acc + ms;
+      break;
+    }
+    acc += ms;
+  }
+  const pct = (ms: number): string => `${((ms / FACE_CYCLE_MS) * 100).toFixed(4)}%`;
+  const fade = Math.min(2, Math.max(1, Math.floor(FACE_CYCLE_MS * 0.0001)));
+  const stops: string[] = [];
+  if (start === 0) {
+    stops.push("0% { opacity: 1; }");
+  } else {
+    stops.push("0% { opacity: 0; }");
+    stops.push(`${pct(start)} { opacity: 0; }`);
+    stops.push(`${pct(start + fade)} { opacity: 1; }`);
+  }
+  if (end >= FACE_CYCLE_MS) {
+    stops.push("100% { opacity: 1; }");
+  } else {
+    stops.push(`${pct(end)} { opacity: 1; }`);
+    stops.push(`${pct(end + fade)} { opacity: 0; }`);
+    stops.push("100% { opacity: 0; }");
+  }
+  return `@keyframes ${name} { ${stops.join(" ")} }`;
+}
+
 /** Цвет тела: hash % 9, при конфликте — следующий свободный индекс. */
 function allocateFaceColor(seed: number, used: ReadonlySet<number>): number {
   let index = seed % FACE_PALETTE.length;
@@ -200,25 +244,46 @@ function faceEyeGroup(expression: FaceExpression): SVGGElement {
 }
 
 /**
- * Глаза: все выражения существуют одновременно, CSS показывает одно по
- * data-expression. Вложенные группы позволяют комбинировать независимые
- * движения (моргание, взгляд, morph, float/shake/hop) без конфликта transform.
+ * Глаза: все 8 роликов существуют одновременно как .lm-face-clip, CSS-цикл
+ * переключает их opacity по расписанию (перестановка и фаза зашиты в keyframes
+ * и animation-delay). Вложенные группы дают независимые движения (моргание,
+ * взгляд, morph, float/shake/hop) без конфликта transform.
  */
-function buildFaceEyes(): SVGGElement {
+function buildFaceEyes(
+  order: readonly number[],
+  index: number,
+  phaseMs: number,
+  reducedMotion: boolean,
+): { readonly eyes: SVGGElement; readonly styleText: string } {
   const eyes = svgEl("g", { class: "lm-face-eyes" }) as SVGGElement;
-  const morph = svgEl("g", { class: "lm-face-morph" }) as SVGGElement;
-  const float = svgEl("g", { class: "lm-face-float" }) as SVGGElement;
-  const bounce = svgEl("g", { class: "lm-face-bounce" }) as SVGGElement;
   const lids = svgEl("g", { class: "lm-face-lids" }) as SVGGElement;
-  for (const expression of FACE_EXPRESSIONS) lids.append(faceEyeGroup(expression));
+  const keyframes: string[] = [];
+  for (const clipIndex of order) {
+    const clip = FACE_CLIPS[clipIndex];
+    const clipGroup = svgEl("g", {
+      class: "lm-face-clip",
+      "data-face-clip": String(clipIndex),
+      "data-motion": clip.motion,
+      "data-eye-expression": clip.expression,
+    }) as SVGGElement;
+    const morph = svgEl("g", { class: "lm-face-morph" }) as SVGGElement;
+    const float = svgEl("g", { class: "lm-face-float" }) as SVGGElement;
+    morph.append(float);
+    float.append(faceEyeGroup(clip.expression));
+    clipGroup.append(morph);
+    if (!reducedMotion) {
+      const name = `lm-face-cycle-${String(index)}-${String(clipIndex)}`;
+      clipGroup.style.animation = `${name} ${String(FACE_CYCLE_MS)}ms linear infinite`;
+      clipGroup.style.animationDelay = `-${String(phaseMs)}ms`;
+      keyframes.push(faceCycleKeyframes(name, clipIndex, order));
+    }
+    lids.append(clipGroup);
+  }
   const closed = svgEl("g", { class: "lm-face-closed" }) as SVGGElement;
   closed.append(svgEl("rect", { x: "7", y: "8", width: "4", height: "2", rx: "1" }));
   closed.append(svgEl("rect", { x: "13", y: "8", width: "4", height: "2", rx: "1" }));
-  bounce.append(lids, closed);
-  float.append(bounce);
-  morph.append(float);
-  eyes.append(morph);
-  return eyes;
+  eyes.append(lids, closed);
+  return { eyes, styleText: keyframes.join("\n") };
 }
 
 /**
@@ -255,8 +320,10 @@ export function createAgentOrbit(options: AgentOrbitOptions): SVGGElement | null
     const glanceMs = (nowMs + seed * 3) % 6400;
     const moveMs = (nowMs + seed * 5) % 4800;
 
-    // Расписание лица: перестановка роликов и фаза из ключа, состояние —
-    // функция от (key, nowMs). При reduce — статичное выражение без анимаций.
+    // Расписание лица: перестановка роликов и фаза из ключа. Перестановка и
+    // фаза зашиваются в сгенерированные keyframes и animation-delay, поэтому
+    // цикл идёт от часов страницы даже без перерисовки. При reduce — статичное
+    // выражение без анимаций.
     const order = faceOrder(seed);
     const facePhaseMs = (seed >>> 8) % FACE_CYCLE_MS;
     const clip = reducedMotion ? null : faceClipAt(order, facePhaseMs, nowMs);
@@ -316,7 +383,13 @@ export function createAgentOrbit(options: AgentOrbitOptions): SVGGElement | null
     faceInner.append(
       svgEl("rect", { class: "lm-face-body", x: "0", y: "0", width: "20", height: "20", rx: "7" }),
     );
-    faceInner.append(buildFaceEyes());
+    const faceEyes = buildFaceEyes(order, index, facePhaseMs, reducedMotion);
+    if (faceEyes.styleText !== "") {
+      const style = svgEl("style", {}) as SVGStyleElement;
+      style.textContent = faceEyes.styleText;
+      face.append(style);
+    }
+    faceInner.append(faceEyes.eyes);
     face.append(faceInner);
     item.append(face);
     orbit.append(item);

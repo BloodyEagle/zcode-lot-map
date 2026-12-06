@@ -142,6 +142,16 @@ const RingSchema = z.strictObject({
 
 export type BoardRingV1 = z.infer<typeof RingSchema>;
 
+/**
+ * Активность модели (0.3.7): уточняет подпись станции «Модель» сверх статуса
+ * события. Опционально: отсутствие поля = «нет данных» (как у modelName).
+ * queue — запрос в очереди/модель не стартовала; thinking — reasoning до
+ * первого токена; writing — реальная генерация (первый токен/свежие части);
+ * pause — пауза между шагами (заполнитель «модель думает»).
+ */
+export const MODEL_ACTIVITY = ["queue", "thinking", "writing", "pause"] as const;
+export type ModelActivityV1 = (typeof MODEL_ACTIVITY)[number];
+
 export const BoardSnapshotV1Schema = z
   .strictObject({
     schemaVersion: z.literal(1),
@@ -184,6 +194,8 @@ export const BoardSnapshotV1Schema = z
      * Не текст промпта и не аргумент; источник — model_usage.model_id.
      */
     modelName: z.string().min(1).max(80).nullable().optional(),
+    /** Активность модели (0.3.7): queue/thinking/writing/pause; отсутствует, когда данных нет. */
+    modelActivity: z.enum(MODEL_ACTIVITY).optional(),
   })
   .refine(
     (v) =>
