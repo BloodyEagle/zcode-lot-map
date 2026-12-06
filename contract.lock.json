@@ -21,7 +21,8 @@
       "stations",
       "events",
       "ring (nullable)",
-      "modelName (optional)"
+      "modelName (optional)",
+      "modelActivity (optional)"
     ],
     "eventFields": [
       "key",
@@ -62,6 +63,7 @@
     "stationStatus": ["idle", "active", "attention", "unknown"],
     "eventKind": ["userMessage", "modelTurn", "toolCall", "childSession"],
     "eventStatus": ["running", "done", "error", "denied", "partial", "unknown"],
+    "modelActivity": ["queue", "thinking", "writing", "pause"],
     "labelKey": [
       "station.you",
       "station.model",

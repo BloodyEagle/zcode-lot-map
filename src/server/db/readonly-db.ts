@@ -50,17 +50,35 @@ const REQUIRED_TABLES: Readonly<Record<string, readonly string[]>> = {
  */
 const OPTIONAL_TABLES: Readonly<Record<string, readonly string[]>> = {
   session: ["time_deleted", "last_outcome"],
+  // Живость runtime сессии (0.3.6-агенты): перезапуск не очищает last_outcome,
+  // поэтому терминальный исход — только «последний исход», а не текущее
+  // состояние. Строка присутствия — признак «runtime жив сейчас». owner_id не
+  // читается (содержит внутренний UUID).
+  session_runtime_presence: ["session_id"],
   tool_usage: ["approval_status", "completed_at", "duration_ms", "cancelled_by_user"],
   model_usage: [
     "session_id",
     "query_source",
     "status",
     "started_at",
+    "first_token_at",
     "completed_at",
     "input_tokens",
     "provider_id",
     "model_id",
     "mode",
+  ],
+  // Ход целиком (0.3.7): статус и тайминги первого токена. Таблица
+  // необязательна: без неё берётся model_usage, без обеих — только свежесть
+  // assistant/частей. Служебные query_source не читаются: работа модели —
+  // только main_turn (единый фильтр задан в read-session.ts).
+  turn_usage: [
+    "session_id",
+    "status",
+    "started_at",
+    "first_model_start_at",
+    "first_token_at",
+    "completed_at",
   ],
 };
 

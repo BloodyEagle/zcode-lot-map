@@ -238,67 +238,56 @@
       paint-order: stroke fill;
     }
     .lm-face-lids,
-    .lm-face-bounce,
     .lm-face-morph,
     .lm-face-float { transform-box: fill-box; transform-origin: 50%; }
-    .lm-face [data-eye-expression] { display: none; }
-    .lm-face[data-expression="pill"] [data-eye-expression="pill"],
-    .lm-face[data-expression="dots"] [data-eye-expression="dots"],
-    .lm-face[data-expression="happy"] [data-eye-expression="happy"],
-    .lm-face[data-expression="sleepy"] [data-eye-expression="sleepy"],
-    .lm-face[data-expression="focused"] [data-eye-expression="focused"],
-    .lm-face[data-expression="sad"] [data-eye-expression="sad"],
-    .lm-face[data-expression="confused"] [data-eye-expression="confused"] { display: inline; }
+    /* Выражение клипа рисует .lm-face-clip; цикл переключает opacity по
+       сгенерированным keyframes (agent-orbit.ts). Без цикла все скрыты. */
+    .lm-face-clip { opacity: 0; }
     .lm-face-closed { opacity: 0; }
-    /* Моргание и взгляд — базовые, присутствуют при любом движении (кроме reduce). */
-    .lm-face[data-motion="scanning"] .lm-face-lids,
-    .lm-face[data-motion="morph"] .lm-face-lids,
-    .lm-face[data-motion="float"] .lm-face-lids,
-    .lm-face[data-motion="shake"] .lm-face-lids,
-    .lm-face[data-motion="hop"] .lm-face-lids,
-    .lm-face[data-motion="dot-float"] .lm-face-lids {
+    /* Моргание и взгляд — базовые, для любого движения (кроме reduce). */
+    .lm-face:not([data-motion="still"]) .lm-face-lids {
       animation: lm-face-blink 2.8s ease-in-out infinite;
       animation-delay: var(--lm-blink-delay, 0ms);
     }
-    .lm-face[data-motion="scanning"] .lm-face-closed,
-    .lm-face[data-motion="morph"] .lm-face-closed,
-    .lm-face[data-motion="float"] .lm-face-closed,
-    .lm-face[data-motion="shake"] .lm-face-closed,
-    .lm-face[data-motion="hop"] .lm-face-closed,
-    .lm-face[data-motion="dot-float"] .lm-face-closed {
+    .lm-face:not([data-motion="still"]) .lm-face-closed {
       animation: lm-face-closed-blink 2.8s ease-in-out infinite;
       animation-delay: var(--lm-blink-delay, 0ms);
     }
-    .lm-face[data-motion="scanning"] .lm-face-eyes,
-    .lm-face[data-motion="morph"] .lm-face-eyes,
-    .lm-face[data-motion="float"] .lm-face-eyes,
-    .lm-face[data-motion="shake"] .lm-face-eyes,
-    .lm-face[data-motion="hop"] .lm-face-eyes,
-    .lm-face[data-motion="dot-float"] .lm-face-eyes {
+    .lm-face:not([data-motion="still"]) .lm-face-eyes {
       animation: lm-face-glance 6.4s ease-in-out infinite;
       animation-delay: var(--lm-glance-delay, 0ms);
     }
-    /* Движения: morph — форма, float/shake/hop — вся группа, dot-float — точки. */
-    .lm-face[data-motion="morph"] .lm-face-morph {
+    /* Движения: morph — форма, float/shake/hop — вся группа, dot-float — точки.
+       Движение живёт внутри клипа и переключается вместе с выражением. */
+    .lm-face-clip[data-motion="morph"] .lm-face-morph {
       animation: lm-face-morph 3.6s ease-in-out infinite;
       animation-delay: var(--lm-move-delay, 0ms);
     }
-    .lm-face[data-motion="float"] .lm-face-float {
+    .lm-face-clip[data-motion="float"] .lm-face-float {
       animation: lm-face-float 3.2s ease-in-out infinite;
       animation-delay: var(--lm-move-delay, 0ms);
     }
-    .lm-face[data-motion="shake"] .lm-face-float {
+    .lm-face-clip[data-motion="shake"] .lm-face-float {
       animation: lm-face-shake 0.9s ease-in-out infinite;
       animation-delay: var(--lm-move-delay, 0ms);
     }
-    .lm-face[data-motion="hop"] .lm-face-float {
+    .lm-face-clip[data-motion="hop"] .lm-face-float {
       animation: lm-face-hop 1.6s ease-in-out infinite;
       animation-delay: var(--lm-move-delay, 0ms);
     }
-    .lm-face[data-motion="dot-float"] [data-eye-expression="dots"] {
+    .lm-face-clip[data-motion="dot-float"] [data-eye-expression="dots"] {
       animation: lm-face-dot-float 2.4s ease-in-out infinite;
       animation-delay: var(--lm-move-delay, 0ms);
     }
+    /* reduce: статичное выражение (data-expression на .lm-face), без анимаций. */
+    .lm-face[data-motion="still"] .lm-face-clip { animation: none; opacity: 0; }
+    .lm-face[data-motion="still"][data-expression="pill"] .lm-face-clip[data-eye-expression="pill"],
+    .lm-face[data-motion="still"][data-expression="dots"] .lm-face-clip[data-eye-expression="dots"],
+    .lm-face[data-motion="still"][data-expression="happy"] .lm-face-clip[data-eye-expression="happy"],
+    .lm-face[data-motion="still"][data-expression="sleepy"] .lm-face-clip[data-eye-expression="sleepy"],
+    .lm-face[data-motion="still"][data-expression="focused"] .lm-face-clip[data-eye-expression="focused"],
+    .lm-face[data-motion="still"][data-expression="sad"] .lm-face-clip[data-eye-expression="sad"],
+    .lm-face[data-motion="still"][data-expression="confused"] .lm-face-clip[data-eye-expression="confused"] { opacity: 1; }
     @keyframes lm-face-blink {
       0%, 70%, 100% { opacity: 1; transform: scaleY(1); }
       35% { opacity: 0; transform: scaleY(0.333333); }
@@ -338,8 +327,16 @@
       70% { transform: translateY(-1.5px); }
     }
 
+    /* Пульс «туда» (0.3.6 правка): каскад на CSS animation-delay вместо SMIL
+       begin — на офф-ДОМ вставке вживную задержка SMIL не работала. */
+    @keyframes lm-pulse-move {
+      0% { transform: translate(0px, 0px); opacity: var(--lm-pulse-peak, 1); }
+      82% { opacity: var(--lm-pulse-peak, 1); }
+      100% { transform: translate(var(--lm-pulse-dx, 0px), var(--lm-pulse-dy, 0px)); opacity: 0; }
+    }
     /* Пульсы, рябь и луч: цвет — из закрытой палитры, геометрия — SMIL. */
     .map-pulse { fill: var(--hot); stroke: none; }
+    .map-station { cursor: pointer; }
     .map-pulse--memory { fill: var(--mem-hot); }
     .map-pulse--error { fill: var(--fail); }
     .map-ripple { fill: none; stroke: var(--hot); stroke-width: 1.2; }

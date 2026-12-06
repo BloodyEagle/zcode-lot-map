@@ -627,6 +627,51 @@ try {
   const runningModel = (snapshot) => modelTurns(snapshot).filter((event) => event.status === "running");
   const isoAgo = (ms) => new Date(manifest.nowMs - ms).toISOString();
   const gapRead = async (id) => (await live.getBoard(id, id)).snapshot;
+
+  // 1c-1b. Точнее «модель думает/генерирует» (0.3.7): turn_usage → model_usage →
+  // свежесть частей. Очередь/до-первого-токена — не генерация, и заполнитель
+  // «между шагами» подавляется. Отрицательные проверки требуют availability=ok,
+  // иначе «нет running» прошло бы на деградации.
+  const mtExpectDone = async (id, label) => {
+    const { error, snapshot } = await live.getBoard(id, id);
+    const running = runningModel(snapshot);
+    check(label, error === null && snapshot?.availability === "ok"
+      && modelStatusOf(snapshot) === "done" && running.length === 0,
+    `model=${String(modelStatusOf(snapshot))} running=${String(running.length)} avail=${String(snapshot?.availability)} err=${String(error)}`);
+    return snapshot;
+  };
+  const mtExpectRunning = async (id, label, startedAt = null) => {
+    const { error, snapshot } = await live.getBoard(id, id);
+    const running = runningModel(snapshot);
+    const shapeOk = startedAt === null
+      ? running.length === 1
+      : running.length === 1 && running[0].startedAt === startedAt;
+    check(label, error === null && snapshot?.availability === "ok" && shapeOk,
+      `model=${String(modelStatusOf(snapshot))} running=${String(running.length)} startedAt=${String(running[0]?.startedAt)} avail=${String(snapshot?.availability)} err=${String(error)}`);
+    return snapshot;
+  };
+  const mtActivityOf = (snapshot) => snapshot?.modelActivity ?? null;
+  const expectActivity = (snapshot, expected, label) =>
+    check(label, mtActivityOf(snapshot) === expected,
+      `modelActivity=${String(mtActivityOf(snapshot))} (ожидание ${String(expected)})`);
+  expectActivity(await mtExpectDone(manifest.sessions.MT_QUEUE, "model-thinking-queue-done"), "queue", "model-activity-queue");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_GENERATING, "model-thinking-generating-running"), "writing", "model-activity-generating");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_THINKING, "model-thinking-reasoning-running"), "thinking", "model-activity-thinking");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_THINKING_LONG, "model-thinking-long-running"), "thinking", "model-activity-thinking-long");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_THINKING_USAGE, "model-thinking-usage-running"), "thinking", "model-activity-thinking-usage");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_QUEUE_GRACE, "model-thinking-queue-grace-running"), "thinking", "model-activity-queue-grace");
+  expectActivity(await mtExpectDone(manifest.sessions.MT_TERMINAL_USAGE, "model-thinking-terminal-usage-done"), null, "model-activity-terminal-usage-absent");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_PAUSE, "model-thinking-pause-gap", isoAgo(60_000)), "pause", "model-activity-pause");
+  const mtService = await mtExpectDone(manifest.sessions.MT_SERVICE, "model-thinking-service-done");
+  check("model-thinking-service-no-name", mtService?.modelName == null, `modelName=${String(mtService?.modelName)}`);
+  expectActivity(mtService, null, "model-activity-service-absent");
+  expectActivity(await mtExpectDone(manifest.sessions.MT_TURN_DONE, "model-thinking-turn-done"), null, "model-activity-turn-done-absent");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_TURN_DONE_PARTS, "model-thinking-turn-done-parts-running"), "writing", "model-activity-turn-done-parts");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_TOKEN_FRESH, "model-thinking-token-fresh-running"), "writing", "model-activity-token-fresh");
+  expectActivity(await mtExpectDone(manifest.sessions.MT_TOKEN_STALE, "model-thinking-token-stale-done"), null, "model-activity-token-stale-absent");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_TOKEN_STALE_OPEN, "model-thinking-token-stale-open-running"), "thinking", "model-activity-token-stale-open");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_TURN_PRIORITY, "model-thinking-turn-priority-running"), "writing", "model-activity-turn-priority");
+
   // requireOk: сначала требуем успешный RPC и привязанный снимок availability=ok;
   // иначе отрицательное утверждение («заполнителя нет») прошло бы на пустом
   // ответе или деградации. Ошибка RPC/деградация — FAIL.
@@ -812,6 +857,89 @@ try {
     `статусы: ${mixStatuses.join(",")}`);
   check("agents-station-active-other-child", stationOf(agMix, "agents") === "active",
     `станция agents=${String(stationOf(agMix, "agents"))}`);
+
+  // 1c-6. Перезапуск после исхода: хост не очищает last_outcome при повторном
+  // запуске той же сессии, поэтому терминальный исход не может гасить аватар,
+  // пока жив runtime (session_runtime_presence). Контроль без присутствия —
+  // терминальное поведение сохраняется.
+  const agRestart = await gapRead(S.AG_RESTART);
+  const restartChildren = childrenOf(agRestart);
+  check("agents-restart-no-presence-terminal",
+    restartChildren.length === 1 && restartChildren[0].status === "error",
+    `childSession=${String(restartChildren.length)} status=${String(restartChildren[0]?.status)}`);
+  const agRestartLive = await gapRead(S.AG_RESTART_LIVE);
+  const restartLive = childrenOf(agRestartLive);
+  check("agents-restart-presence-running",
+    restartLive.length === 1 && restartLive[0].status === "running" && restartLive[0].endedAt === null,
+    `childSession=${String(restartLive.length)} status=${String(restartLive[0]?.status)} endedAt=${String(restartLive[0]?.endedAt)}`);
+  const agRestartAct = await gapRead(S.AG_RESTART_ACT);
+  const restartAct = childrenOf(agRestartAct);
+  check("agents-restart-activity-running",
+    restartAct.length === 1 && restartAct[0].status === "running" && restartAct[0].endedAt === null,
+    `childSession=${String(restartAct.length)} status=${String(restartAct[0]?.status)} endedAt=${String(restartAct[0]?.endedAt)}`);
+  const agTwoRestart = await gapRead(S.AG_TWO_RESTART);
+  const twoRestartStatuses = childrenOf(agTwoRestart).map((event) => event.status).sort();
+  check("agents-two-one-restart-both-running",
+    childrenOf(agTwoRestart).length === 2 && twoRestartStatuses.join(",") === "running,running",
+    `статусы: ${twoRestartStatuses.join(",")}`);
+  check("agents-two-one-restart-station", stationOf(agTwoRestart, "agents") === "active",
+    `станция agents=${String(stationOf(agTwoRestart, "agents"))}`);
+  const agStaleAct = await gapRead(S.AG_STALE_ACT);
+  const staleAct = childrenOf(agStaleAct);
+  check("agents-stale-activity-running",
+    staleAct.length === 1 && staleAct[0].status === "running" && staleAct[0].endedAt === null,
+    `childSession=${String(staleAct.length)} status=${String(staleAct[0]?.status)} endedAt=${String(staleAct[0]?.endedAt)}`);
+
+  // 1c-7. Последовательность error → работа → done на одной дочерней сессии.
+  // Хост на message/part делает update session set time_updated = max(...),
+  // поэтому время исхода сравниваем с turn_usage.completed_at, а не с
+  // time_updated (иначе возобновление не отличить от свежего исхода).
+  const errSeqInitial = await gapRead(S.AG_ERR_SEQ);
+  check("agents-err-seq-initial-error",
+    childrenOf(errSeqInitial).length === 1 && childrenOf(errSeqInitial)[0].status === "error",
+    `childSession=${String(childrenOf(errSeqInitial).length)} status=${String(childrenOf(errSeqInitial)[0]?.status)}`);
+
+  const errSeqResume = new DatabaseSync(DIRS.profile1);
+  errSeqResume.prepare(
+    "INSERT INTO message (id, session_id, time_created, time_updated, data, sequence) VALUES (?,?,?,?,?,?)",
+  ).run("msg-agerrseq-resume", S.AG_ERR_SEQ_C, manifest.nowMs - 60_000, manifest.nowMs - 60_000, JSON.stringify({ role: "user" }), 1);
+  errSeqResume.prepare("UPDATE session SET time_updated = ? WHERE id = ?").run(manifest.nowMs - 60_000, S.AG_ERR_SEQ_C);
+  errSeqResume.prepare(
+    "INSERT INTO turn_usage (session_id, turn_id, status, started_at, completed_at) VALUES (?,?,?,?,?)",
+  ).run(S.AG_ERR_SEQ_C, "turn-agerrseq-err", "error", manifest.nowMs - 120_000, manifest.nowMs - 120_000);
+  errSeqResume.close();
+  const errSeqRunning = await gapRead(S.AG_ERR_SEQ);
+  check("agents-err-seq-resume-running",
+    childrenOf(errSeqRunning).length === 1 && childrenOf(errSeqRunning)[0].status === "running",
+    `childSession=${String(childrenOf(errSeqRunning).length)} status=${String(childrenOf(errSeqRunning)[0]?.status)}`);
+
+  const errSeqDone = new DatabaseSync(DIRS.profile1);
+  errSeqDone.prepare(
+    "INSERT INTO message (id, session_id, time_created, time_updated, data, sequence) VALUES (?,?,?,?,?,?)",
+  ).run("msg-agerrseq-done", S.AG_ERR_SEQ_C, manifest.nowMs - 10_000, manifest.nowMs - 10_000, JSON.stringify({ role: "assistant" }), 2);
+  errSeqDone.prepare("UPDATE session SET last_outcome = 'completed', time_updated = ? WHERE id = ?").run(manifest.nowMs - 10_000, S.AG_ERR_SEQ_C);
+  errSeqDone.prepare(
+    "INSERT INTO turn_usage (session_id, turn_id, status, started_at, completed_at) VALUES (?,?,?,?,?)",
+  ).run(S.AG_ERR_SEQ_C, "turn-agerrseq-done", "completed", manifest.nowMs - 60_000, manifest.nowMs - 10_000);
+  errSeqDone.close();
+  const errSeqDoneSnap = await gapRead(S.AG_ERR_SEQ);
+  check("agents-err-seq-done",
+    childrenOf(errSeqDoneSnap).length === 1 && childrenOf(errSeqDoneSnap)[0].status === "done",
+    `childSession=${String(childrenOf(errSeqDoneSnap).length)} status=${String(childrenOf(errSeqDoneSnap)[0]?.status)}`);
+
+  // Перезапуск после completed (без ошибки): message поднял time_updated до
+  // своего времени, поэтому отличаем от свежего done только по turn_usage.
+  const agRestartDone = await gapRead(S.AG_RESTART_DONE);
+  const restartDone = childrenOf(agRestartDone);
+  check("agents-restart-done-running",
+    restartDone.length === 1 && restartDone[0].status === "running" && restartDone[0].endedAt === null,
+    `childSession=${String(restartDone.length)} status=${String(restartDone[0]?.status)} endedAt=${String(restartDone[0]?.endedAt)}`);
+  // Два перезапуска сразу: один после completed, второй после error.
+  const agTwoRestart2 = await gapRead(S.AG_TWO_RESTART2);
+  const twoRestart2Statuses = childrenOf(agTwoRestart2).map((event) => event.status).sort();
+  check("agents-two-restart-done-error-both-running",
+    childrenOf(agTwoRestart2).length === 2 && twoRestart2Statuses.join(",") === "running,running",
+    `статусы: ${twoRestart2Statuses.join(",")}`);
   const stopTitleCanary = canaryFor(S.AG_STOP_C);
   check("agents-stop-title-canary-absent",
     stopTitleCanary !== undefined && !JSON.stringify(agStop).includes(stopTitleCanary),
@@ -1066,6 +1194,20 @@ try {
     `detail=${String(detailOf("tool.file-edit"))}`);
   check("detail-webfetch-host-only", detailOf("tool.web-fetch") === "example.com",
     `detail=${String(detailOf("tool.web-fetch"))}`);
+  // 0.3.7: hostOf из апстрима. Двусмысленный адрес — только схема; hostless —
+  // своя схема; логин/пароль/путь/запрос не попадают в подпись.
+  const fetchDetails = (dtSnap.snapshot?.events ?? [])
+    .filter((event) => event.kind === "toolCall" && event.labelKey === "tool.web-fetch")
+    .map((event) => event.detail);
+  check("detail-webfetch-hostof-values",
+    fetchDetails.includes("example.com") && fetchDetails.includes("https")
+      && fetchDetails.includes("mailto") && fetchDetails.includes("data"),
+    `details=${JSON.stringify(fetchDetails)}`);
+  check("detail-webfetch-hostof-no-leak",
+    !fetchDetails.some((detail) => detail != null
+      && (detail.includes("hunter2") || detail.includes("secret.internal")
+        || detail.includes("host.example") || detail.includes("example.com:/"))),
+    `details=${JSON.stringify(fetchDetails)}`);
   check("detail-agent-description", detailOf("tool.agent") === "Review the diff",
     `detail=${String(detailOf("tool.agent"))}`);
   check("detail-skill-name", detailOf("tool.skill") === "teach",

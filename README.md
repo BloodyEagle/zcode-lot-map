@@ -22,15 +22,21 @@ to do and show everything we wanted, but we are working on it. The MIT notice is
 
 ## Status
 
-Current version — **0.3.6**: one universal package for ZCode Desktop on Windows x64,
-Linux x64/arm64 and macOS arm64/x64. Node is no longer bundled; the host provides it
-(ZCode Desktop fallback, Node 24). On the map: the subagent orbit is 10 px further out
-(41/34/37), the call pulse is a three-particle cascade (~50 px gap), working subagents
-get rich face animations (expressions and motions, phases keyed by the child), and the
-avatar colour follows the key. The Memory station gains the `memoryTools` setting — a
-list of names/MCP servers additive to the built-in `memory`/`mcp__megamemory__`.
-The previous release —
-[v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5) — remains
+Current version — **0.3.7**: one universal package for ZCode Desktop on Windows x64,
+Linux x64/arm64 and macOS arm64/x64; Node is provided by the host (ZCode Desktop
+fallback, Node 24). What is new: the "model is thinking" label is precise now —
+`modelActivity` distinguishes queue / thinking / writing / pause by the first token and
+turn boundaries; subagent avatars restart correctly after `error`/`done` (two hung
+subagents show as "Active 2"); the call pulse keeps a visible gap between its three
+particles (90 ms ≈ 11 px) and compensates for the event age; the "unknown" caption is no
+longer drawn on inactive stations. The marketplace is renamed `dev-zcode-lot-map` →
+`zcode-lot-map`.
+The previous release — [v0.3.6](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.6) —
+made the package universal (Node from the host, no bundled runtime), moved the subagent
+orbit 10 px out (41/34/37), added the three-particle pulse cascade, rich face animations
+and per-key avatar colours, plus the `memoryTools` setting.
+Earlier —
+[v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5) —
 Windows x64 only: live subagent statuses (`interrupted`/`error` turn the "Agents" station
 off; service requests are not counted as model work), avatars of running subagents
 (only `running`, one per child, up to 8, reduced motion respected, gone on
@@ -95,9 +101,9 @@ The plugin needs no bundled Node and no npm: Node is provided by the host
 (ZCode Desktop fallback, Node 24). A plain CLI without a system Node needs Node 24
 installed separately.
 
-The ready package is published in the [0.3.6 release](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.6):
+The ready package is published in the [0.3.7 release](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.7):
 
-1. Download `lot-map-0.3.6.zip` (universal) and `SHA256SUMS.txt` from the release page.
+1. Download `lot-map-0.3.7.zip` (universal) and `SHA256SUMS.txt` from the release page.
 2. Verify the archive SHA-256 against `SHA256SUMS.txt`.
 3. Unpack the archive into any permanent directory; the marketplace root is the
    directory with `marketplace.json`. After installation do not move or delete

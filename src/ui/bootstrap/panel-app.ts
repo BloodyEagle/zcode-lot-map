@@ -12,7 +12,7 @@ import type {
   StationStatus,
 } from "../../contracts/board-snapshot";
 import { BOARD_SURFACE_ID, GET_BOARD_TOOL_NAME, SERVER_VERSION } from "../../contracts/rpc";
-import { computeMotion, renderBoardMap, resolveMapLayout, type BoardMotion } from "../map/board-map";
+import { computeMotion, manualPulseMotion, renderBoardMap, resolveMapLayout, type BoardMotion } from "../map/board-map";
 
 /**
  * Bootstrap страницы панели (спайк этапа 1).
@@ -232,6 +232,14 @@ const TEXT_RU = {
   mapLabel: "Карта станций чата",
   modelWriting: "пишет ответ",
   modelBusy: "Модель пишет",
+  modelActivityQueue: "в очереди",
+  modelActivityThinking: "думает",
+  modelActivityWriting: "пишет ответ",
+  modelActivityPause: "пауза",
+  modelActivityNowQueue: "Модель в очереди",
+  modelActivityNowThinking: "Модель думает",
+  modelActivityNowWriting: "Модель пишет",
+  modelActivityNowPause: "Модель на паузе",
   nowPrefix: "Сейчас:",
   topologyNote: "Линии — схема станций; подсветка — наблюдаемое событие.",
   boardHiddenUnbound: "Карта и лента убраны: привязка к чату не подтверждена",
@@ -267,6 +275,14 @@ const TEXT_EN = {
   mapLabel: "Chat station map",
   modelWriting: "writing",
   modelBusy: "Model is writing",
+  modelActivityQueue: "queued",
+  modelActivityThinking: "thinking",
+  modelActivityWriting: "writing",
+  modelActivityPause: "pause",
+  modelActivityNowQueue: "Model queued",
+  modelActivityNowThinking: "Model thinking",
+  modelActivityNowWriting: "Model writing",
+  modelActivityNowPause: "Model paused",
   nowPrefix: "Now:",
   topologyNote: "Lines show station topology; highlights mark observed events.",
   boardHiddenUnbound: "Map and feed hidden: chat binding not confirmed",
@@ -524,6 +540,21 @@ window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change",
   render();
 });
 
+// 0.3.6: клик по станции — ручной запуск пульса «туда» (тот же механизм, что и
+// для нового события). Обработчик делегирован на document: карта
+// пересобирается каждый рендер, поэтому он вешается один раз.
+document.addEventListener("click", (event) => {
+  if (!surfaceVerified) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const station = target.closest(".map-station");
+  if (station === null) return;
+  const id = station.getAttribute("data-station");
+  if (id === null || !STATION_ORDER.includes(id as StationId)) return;
+  pendingMotion = manualPulseMotion(id as StationId);
+  render();
+});
+
 // Обработчики до connect — данные не теряются при ручном открытии.
 app.ontoolresult = (result: { structuredContent?: unknown }): void => {
   if (!surfaceVerified) return;
@@ -633,6 +664,19 @@ function render(): void {
   const availabilityLabels = ru ? AVAILABILITY_LABELS_RU : AVAILABILITY_LABELS_EN;
   const bindFailLabels = ru ? BIND_FAIL_LABELS_RU : BIND_FAIL_LABELS_EN;
   const degradeLabels = ru ? DEGRADE_LABELS_RU : DEGRADE_LABELS_EN;
+  // Подписи активности модели (0.3.7): queue/thinking/writing/pause.
+  const modelActivityLabels = {
+    queue: t.modelActivityQueue,
+    thinking: t.modelActivityThinking,
+    writing: t.modelActivityWriting,
+    pause: t.modelActivityPause,
+  } as const;
+  const modelActivityNow = {
+    queue: t.modelActivityNowQueue,
+    thinking: t.modelActivityNowThinking,
+    writing: t.modelActivityNowWriting,
+    pause: t.modelActivityNowPause,
+  } as const;
 
   const root = document.getElementById("root");
   if (root === null) return;
@@ -751,7 +795,14 @@ function render(): void {
       let count = 0;
       for (const event of runningNow) if (event.station === id) count += 1;
       if (count === 0) continue;
-      parts.push(id === "model" ? t.modelBusy : `${stationLabels[id]} (${String(count)})`);
+      // Подпись модели — из modelActivity (0.3.7); если поля нет (старый
+      // снимок/нет данных), остаётся прежняя «Модель пишет».
+      if (id === "model") {
+        const activity = current.modelActivity;
+        parts.push(activity == null ? t.modelBusy : modelActivityNow[activity]);
+      } else {
+        parts.push(`${stationLabels[id]} (${String(count)})`);
+      }
     }
     if (parts.length > 0) nowSlot.append(el("div", "now-line", `${t.nowPrefix} ${parts.join(" · ")}`));
     root.append(nowSlot);
@@ -836,6 +887,7 @@ function render(): void {
           status: stationStatusLabels,
           eventStatus: eventStatusLabels,
           modelWriting: t.modelWriting,
+          modelActivity: modelActivityLabels,
         },
         motion,
         answerRing: ring,
@@ -844,6 +896,7 @@ function render(): void {
         width,
         nowMs: Date.now(),
         modelName: current.modelName ?? null,
+        modelActivity: current.modelActivity ?? null,
         ringFraction: ringFractionOf(current),
       }),
     );
