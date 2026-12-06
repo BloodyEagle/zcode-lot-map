@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, rmSync, copyFileSync, writeFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { dirname, join, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 
 const arg = (name, fallback) => {
   const found = process.argv.slice(2).find((a) => a.startsWith(`${name}=`));
@@ -89,7 +89,9 @@ const resolveRealOrNearest = (raw) => {
   }
 };
 
-const out = resolveRealOrNearest(arg("out", "C:/t/g4synth"));
+// Дефолт — кроссплатформенный (tmpdir), тот же, что у g4-adapter-checks.mjs,
+// чтобы харнесс без явного out= генерировал фикстуры и читал их из одного места.
+const out = resolveRealOrNearest(arg("out", join(tmpdir(), "lot-map-g4synth")));
 const wipeRequested = arg("wipe", null) === "1";
 // uiSession=<id> — QA-режим: дополнительно создать С НУЛЯ отдельную SQLite для
 // UI-прогона Desktop (один сохранённый чат, события с канарками). Профиль не

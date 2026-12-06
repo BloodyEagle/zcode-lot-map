@@ -58,6 +58,50 @@ const OTHER_TOOL: { station: StationId; labelKey: LabelKey } = {
   labelKey: "station.other",
 };
 
+/** Станция «Память» для пользовательских имён (настройка memoryTools). */
+const MEMORY_TOOL: { station: StationId; labelKey: LabelKey } = {
+  station: "memory",
+  labelKey: "tool.memory",
+};
+
+/**
+ * Правила станции «Память» из настройки memoryTools (0.3.6, §6). Значение —
+ * CSV имён/MCP-серверов без `mcp__`. Семантика аддитивна к вшитым `memory` и
+ * `mcp__megamemory__`; неизвестные/пустые имена молча игнорируются; имя, уже
+ * занятое другой станцией (например, `read` → files), пропускается и не
+ * перекрывает вшитое правило.
+ */
+export interface MemoryToolRules {
+  /** Точные имена (без учёта регистра) → станция «Память». */
+  readonly exact: ReadonlySet<string>;
+  /** Префиксы `mcp__<имя>__` → станция «Память». */
+  readonly prefixes: ReadonlySet<string>;
+}
+
+const MEMORY_TOOL_NAME = /^[a-z0-9][a-z0-9_.:-]*$/;
+
+export function resolveMemoryToolRules(env: NodeJS.ProcessEnv = process.env): MemoryToolRules {
+  const exact = new Set<string>();
+  const prefixes = new Set<string>();
+  const raw = env["ZCODE_LOT_MAP_MEMORY_TOOLS"];
+  if (typeof raw !== "string" || raw.trim().length === 0) return { exact, prefixes };
+  for (const part of raw.split(",")) {
+    const name = part.trim().toLowerCase();
+    if (!MEMORY_TOOL_NAME.test(name)) continue;
+    const prefix = `mcp__${name}__`;
+    const builtin = BUILTIN_TOOL_MAP[name];
+    const existingPrefix = MCP_PREFIX_MAP.find((rule) => rule.prefix === prefix);
+    // Конфликт с вшитым правилом другой станции: имя пропускается целиком.
+    if (builtin !== undefined && builtin.station !== "memory") continue;
+    if (existingPrefix !== undefined && existingPrefix.station !== "memory") continue;
+    // Суффикс session/sessions — вшитое правило станции agents.
+    if (builtin === undefined && (name.endsWith("session") || name.endsWith("sessions"))) continue;
+    if (builtin === undefined) exact.add(name);
+    if (existingPrefix === undefined) prefixes.add(prefix);
+  }
+  return { exact, prefixes };
+}
+
 /** Приоритет статусов при конфликте источников: terminal > running > unknown. */
 const STATUS_RANK: Readonly<Record<EventStatus, number>> = {
   denied: 5,
@@ -114,7 +158,10 @@ export function statusFromPartState(status: string | null): EventStatus {
  * без учёта регистра — имена хоста стабильны, но чувствительность к регистру
  * наблюдений не доказана; произвольная строка подписью не становится.
  */
-export function classifyTool(toolName: string | null): { station: StationId; labelKey: LabelKey } {
+export function classifyTool(
+  toolName: string | null,
+  memoryRules: MemoryToolRules = { exact: new Set(), prefixes: new Set() },
+): { station: StationId; labelKey: LabelKey } {
   if (toolName === null) return OTHER_TOOL;
   const name = toolName.toLowerCase();
   // Имена MCP: сначала префиксы проверенных серверов. Встроенные правила к
@@ -124,10 +171,16 @@ export function classifyTool(toolName: string | null): { station: StationId; lab
     for (const rule of MCP_PREFIX_MAP) {
       if (name.startsWith(rule.prefix)) return { station: rule.station, labelKey: rule.labelKey };
     }
+    // 0.3.6: пользовательские MCP-префиксы станции «Память».
+    for (const prefix of memoryRules.prefixes) {
+      if (name.startsWith(prefix)) return MEMORY_TOOL;
+    }
     return OTHER_TOOL;
   }
   const mapped = BUILTIN_TOOL_MAP[name];
   if (mapped !== undefined) return mapped;
+  // 0.3.6: пользовательские точные имена станции «Память».
+  if (memoryRules.exact.has(name)) return MEMORY_TOOL;
   // Работа с сессиями хоста (имена без mcp__-префикса) — станция агентов.
   if (name.endsWith("session") || name.endsWith("sessions")) {
     return { station: "agents", labelKey: "tool.agent" };

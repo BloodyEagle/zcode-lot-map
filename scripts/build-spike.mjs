@@ -2,6 +2,9 @@
 // Сборка спайка этапа 1: бандл сервера + инлайн страницы.
 // Запуск: npm run build [-- <новый каталог marketplace>].
 // Без аргумента обновляет только бандлы в plugins/lot-map/.
+// Универсальный пакет 0.3.6: один артефакт на все ОС, Node даёт хост (Desktop fallback),
+// поэтому runtime/ в пакет не входит. Флаг --with-runtime — только явный dev-вариант
+// для старого Windows-артефакта 0.3.5 (копирует plugins/lot-map/runtime/node.exe).
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +14,9 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceMarketplace = join(root, "plugins");
-const [out] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const out = argv.find((arg) => !arg.startsWith("--"));
+const withRuntime = argv.includes("--with-runtime");
 const marketplace = out === undefined ? sourceMarketplace : resolve(out);
 const plugin = join(marketplace, "lot-map");
 const licensePolicy = JSON.parse(readFileSync(join(root, "scripts", "package-licenses.json"), "utf8"));
@@ -122,14 +127,25 @@ if (size > htmlLimitBytes) {
 
 if (out !== undefined) {
   // An explicit staging path must be new; never replace an existing candidate.
-  mkdirSync(marketplace);
+  if (!existsSync(marketplace)) mkdirSync(marketplace, { recursive: true });
+  // Universal package: manifest, README, licenses/NOTICE only. The built server/UI are
+  // written to the staging tree below; runtime/ is never copied unless --with-runtime.
   const files = [
     "marketplace.json",
     "lot-map/.zcode-plugin/plugin.json",
     "lot-map/README.md",
-    "lot-map/runtime/node.exe",
     ...Object.keys(licensePolicy.files).map((file) => `lot-map/${file}`),
   ];
+  if (withRuntime) {
+    const runtimeExe = join(sourceMarketplace, "lot-map", "runtime", "node.exe");
+    if (!existsSync(runtimeExe)) {
+      throw new Error("--with-runtime: plugins/lot-map/runtime/node.exe not found (run scripts/fetch-runtime.mjs)");
+    }
+    files.push("lot-map/runtime/node.exe");
+    if (existsSync(join(sourceMarketplace, "lot-map", "runtime", "LICENSE"))) {
+      files.push("lot-map/runtime/LICENSE");
+    }
+  }
   for (const file of files) {
     const target = join(marketplace, file);
     mkdirSync(dirname(target), { recursive: true });

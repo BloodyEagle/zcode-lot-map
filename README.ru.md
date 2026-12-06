@@ -22,12 +22,16 @@
 
 ## Статус
 
-Текущий релиз — [v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5): живые статусы
-субагентов (`interrupted`/`error` гасят станцию «Агенты»; служебные запросы не считаются
-работой модели), аватары работающих субагентов (только `running`, один на ребёнка, не больше 8,
-учитывается reduce, исчезают при `done`/`error`/`unknown`) и читаемый красный счётчик ошибок.
+Текущая версия — **0.3.6**: один универсальный пакет для ZCode Desktop на Windows x64,
+Linux x64/arm64 и macOS arm64/x64. Node больше не бандлится: его предоставляет хост
+(fallback ZCode Desktop, Node 24). Предыдущий релиз —
+[v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5) — остаётся
+только Windows x64: живые статусы субагентов (`interrupted`/`error` гасят станцию
+«Агенты»; служебные запросы не считаются работой модели), аватары работающих
+субагентов (только `running`, один на ребёнка, не больше 8, учитывается reduce,
+исчезают при `done`/`error`/`unknown`) и читаемый красный счётчик ошибок.
 
-Предыдущая версия — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4):
+Ещё ранее — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4):
 паритет отрисовки с оригиналом `alexeyw/lot-map` (MIT) — иконки станций, дуги-стрелки,
 расходящееся кольцо, кривые маршрута, бейджи `×N`/ошибок, SMIL-анимации; локальное время
 в ленте; прокрутка только списка событий, карта неподвижна; имя работающей модели в
@@ -62,28 +66,33 @@
 | `src/server/` | `transport/server-factory.ts` (регистрации), `main.ts` (stdio-вход), `db/` (read-only SQLite), `board/` (снимок + классификация инструментов) |
 | `src/ui/` | `bootstrap/panel-app.ts` (страница: RPC/жизненный цикл, тема, i18n), `map/board-map.ts` (геометрия и SVG-карта), `panel-template.html` |
 | `plugins/` | Исходные манифесты и место артефактов локальной сборки: `marketplace.json` + `lot-map/.zcode-plugin/plugin.json`. Может содержать старые бандлы, поэтому как источник установки не используется |
-| `scripts/` | `build-spike.mjs`, `fetch-runtime.mjs`, `check-package.mjs`, `print-descriptor.mjs`, `leak-guard.mjs` |
+| `scripts/` | `build-spike.mjs`, `check-package.mjs`, `print-descriptor.mjs`, `leak-guard.mjs`; `fetch-runtime.mjs` — legacy dev-инструмент только для Windows-артефакта 0.3.5, в universal-пакете не используется |
 | `docs/g1-manual-checklist.md` | Шаги ручной проверки G1 в Desktop |
 
 ## Команды
 
 ```sh
-npm install && npm run build && npm run fetch-runtime && npm run check-package
+npm install && npm run build && npm run check-package
 npm run print-descriptor
 ```
+
+`npm run fetch-runtime` — legacy dev-шаг только для Windows-артефакта 0.3.5;
+универсальный пакет его не использует.
 
 Ручная установка и проверка — `docs/g1-manual-checklist.md`. Не запускать ничего
 из workspace как плагин: установленная копия живёт в кеше ZCode.
 
 ## Установка
 
-**Требования:** Windows x64 и ZCode Desktop 4.1.2.11125 (проверенный хост).
-Плагин не требует Node и npm — рантайм входит в пакет.
+**Требования:** ZCode Desktop 4.1.2.11125 (проверенный хост) на Windows x64,
+Linux x64/arm64 или macOS arm64/x64. Один универсальный ZIP на все настольные платформы.
+Плагин не требует ни бандлившегося Node, ни npm: Node предоставляет хост
+(fallback ZCode Desktop, Node 24). Plain CLI без системного Node требует отдельно
+установленного Node 24.
 
-Готовый пакет публикуется в релизе
-[v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5):
+Готовый пакет будет опубликован в релизе 0.3.6:
 
-1. Скачать `lot-map-0.3.5-windows-x64.zip` и `SHA256SUMS.txt` со страницы релиза.
+1. Скачать `lot-map-0.3.6.zip` (универсальный) и `SHA256SUMS.txt` со страницы релиза.
 2. Сверить SHA-256 архива с `SHA256SUMS.txt`.
 3. Распаковать архив в любой постоянный каталог; корень маркетплейса — каталог
    с `marketplace.json`. После установки каталог-источник не перемещайте и не
@@ -111,5 +120,5 @@ npm run print-descriptor
 чатом; проверьте `Session DB path`; нажмите «Обновить».
 
 Локальная сборка — тот же путь для разработчика: источник установки берётся из
-каталога сборки с `marketplace.json` (например `<build-dir>\marketplace`), а не
+каталога сборки с `marketplace.json` (например `<build-dir>/marketplace`), а не
 исходного `plugins/` и не подпапки `lot-map/`. Порядок сборки — в «Команды».

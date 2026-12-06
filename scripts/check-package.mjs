@@ -18,13 +18,14 @@ function check(condition, message) {
   if (!condition) problems.push(message);
 }
 
+// Universal package 0.3.6: no bundled Node runtime. Node comes from the host
+// (Desktop fallback / system Node), so there are no required runtime files.
 const required = new Set([
   "marketplace.json",
   "lot-map/.zcode-plugin/plugin.json",
   "lot-map/README.md",
   "lot-map/server/board-server.mjs",
   "lot-map/ui/panel.html",
-  "lot-map/runtime/node.exe",
   ...Object.keys(licensePolicy.files).map((file) => `lot-map/${file}`),
 ]);
 const found = new Set();
@@ -61,11 +62,16 @@ if (manifest !== undefined) {
 
   const servers = manifest.mcpServers ?? {};
   check(typeof servers.board === "object", "mcpServers.board missing");
-  check(
-    typeof servers.board?.command === "string" &&
-      servers.board.command.includes("${ZCODE_PLUGIN_ROOT}/runtime/node.exe"),
-    "mcpServers.board.command must use the delivered runtime (${ZCODE_PLUGIN_ROOT}/runtime/node.exe)",
-  );
+  const boardCommand = servers.board?.command;
+  check(boardCommand === "node", 'mcpServers.board.command must be "node" (host-provided Node)');
+  const boardArgs = servers.board?.args ?? [];
+  const boardCwd = servers.board?.cwd;
+  check(Array.isArray(boardArgs) && boardArgs.some((arg) => String(arg).includes("${ZCODE_PLUGIN_ROOT}")),
+    "mcpServers.board.args must reference ${ZCODE_PLUGIN_ROOT}");
+  check(boardArgs.some((arg) => String(arg).includes("server/board-server.mjs")),
+    "mcpServers.board.args must point at server/board-server.mjs");
+  check(typeof boardCwd === "string" && boardCwd.includes("${ZCODE_PLUGIN_ROOT}"),
+    "mcpServers.board.cwd must reference ${ZCODE_PLUGIN_ROOT}");
 
   const surfaces = manifest.ui?.surfaces ?? [];
   check(surfaces.length === 1, "exactly one surface expected");
@@ -127,7 +133,6 @@ const rows = [];
 for (const path of paths) {
   const bytes = readFileSync(join(marketplaceDir, path));
   rows.push([path, bytes.length, sha256(bytes)]);
-  if (path === "lot-map/runtime/node.exe") check(bytes.length > 0, "runtime/node.exe is empty");
   if (!textExtensions.has(extname(path))) continue;
   const text = bytes.toString("utf8");
   for (const canary of lock.canaries.values) {

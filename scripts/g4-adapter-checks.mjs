@@ -6,7 +6,7 @@
 // Требует: npm run build и node scripts/g4-synth-db.mjs out=<dir> (фикстуры
 // пересоздаются только в новом каталоге или каталоге с маркером
 // .g4-synth-fixtures; посторонний непустой каталог даёт отказ генератора).
-// Запуск: node scripts/g4-adapter-checks.mjs out=C:/t/g4synth [server=<abs path>]
+// Запуск: node scripts/g4-adapter-checks.mjs out=<каталог> [server=<abs path>]
 // Выход 0 — все проверки прошли; 1 — есть FAIL.
 // Параметр server= задаёт проверяемый файл сервера явно (QA-прогоны на сверенном
 // кандидате); без него поведение прежнее — plugins/lot-map/server/board-server.mjs.
@@ -15,7 +15,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, cpSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, cpSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -25,7 +26,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_SERVER_PATH = join(root, "plugins", "lot-map", "server", "board-server.mjs");
 
 const arg = (name) => process.argv.slice(2).find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
-const out = arg("out") ?? "C:/t/g4synth";
+// Дефолт out — кроссплатформенный (tmpdir), а не C:/t: тот же путь по умолчанию
+// использует g4-synth-db.mjs, поэтому харнесс без явного out= генерирует фикстуры
+// и читает их из одного каталога на любой ОС.
+const out = arg("out") ?? join(tmpdir(), "lot-map-g4synth");
 // server= обязателен только для QA-прогонов: при передаче путь проверяется и не
 // заменяется дефолтом. Ошибка пути — явный отказ, а не молчаливый откат.
 const serverArg = arg("server");
@@ -105,6 +109,7 @@ const ISOLATED_ENV_KEYS = [
   "ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE",
   "ZCODE_LOT_MAP_CONTEXT_WINDOW", "ZCODE_LOT_MAP_NOW_MS",
   "ZCODE_LOT_MAP_SNAPSHOT_BYTES", "ZCODE_LOT_MAP_MOTION",
+  "ZCODE_LOT_MAP_MEMORY_TOOLS",
 ];
 const ISOLATED_ENV_LOWER = new Set(ISOLATED_ENV_KEYS.map((key) => key.toLowerCase()));
 let isolatedHomeCounter = 0;
@@ -291,6 +296,13 @@ const runStderrCaptureControl = async () => {
 // текущей сессии; все пути — только внутри QA-каталога. Без явного db ни один
 // вариант профильного ключа не наследуется; с явным db остаётся только
 // каноническое значение, а несвязанный ключ сохраняется.
+// На Windows имена env регистронезависимы, поэтому hOmE/UsErPrOfIlE — реальный
+// способ обойти фильтр. На POSIX env регистрозависим, но контракт фильтра тот же
+// (неканонический регистр не доходит до ребёнка); проверку не ослабляем — на
+// POSIX она выполняется с теми же условиями, только id помечен платформой.
+const childEnvCheckId = process.platform === "win32"
+  ? "child-env-case-insensitive"
+  : "child-env-case-insensitive-posix";
 const runChildEnvControl = () => {
   const qaRoot = resolve(out);
   const inherited = {
@@ -315,7 +327,7 @@ const runChildEnvControl = () => {
   const dbCanonical = withDb.ZCODE_SESSION_DB_PATH === testDb;
   const unrelatedKept = noDb.QA_CHILD_ENV_UNRELATED === inherited.QA_CHILD_ENV_UNRELATED
     && withDb.QA_CHILD_ENV_UNRELATED === inherited.QA_CHILD_ENV_UNRELATED;
-  check("child-env-case-insensitive",
+  check(childEnvCheckId,
     noDbLeaks.length === 0 && freshHome && dbLeaks.length === 0 && dbCanonical && unrelatedKept,
     `без db утечек=${noDbLeaks.length}, с db утечек=${dbLeaks.length}, явный db=${String(dbCanonical)}, несвязный ключ=${String(unrelatedKept)}`);
 };
@@ -511,6 +523,61 @@ try {
   const isoStderrHits = canaryHit(iso.stderr.text());
   check("server-hygiene-iso", iso.initiated.length === 0 && iso.stderr.bytes() === 0 && isoStderrHits.length === 0,
     `сервер не инициирует сообщений; stderr=${iso.stderr.bytes()} байт, меток=${isoStderrHits.length}`);
+}
+
+// 1b-2. 0.3.6 §6: настройка memoryTools — аддитивные правила станции «Память».
+// Копия профиля с тремя новыми вызовами: своё точное имя, свой MCP-префикс и
+// конфликт (read уже занят files). Без настройки свои имена остаются other.
+const memoryToolsDb = join(out, "memory-tools-db.sqlite");
+for (const suffix of ["", "-wal", "-shm"]) {
+  if (existsSync(`${memoryToolsDb}${suffix}`)) rmSync(`${memoryToolsDb}${suffix}`);
+}
+copyDbWithSidecars(DIRS.profile1, memoryToolsDb);
+{
+  const writer = new DatabaseSync(memoryToolsDb);
+  writer.exec("PRAGMA journal_mode=WAL");
+  const insert = writer.prepare(
+    "INSERT INTO tool_usage (id, session_id, turn_id, tool_call_id, tool_name, approval_status, status, started_at, completed_at, duration_ms, cancelled_by_user) VALUES (?,?,NULL,?,?,?,?,?,?,?,0)",
+  );
+  const rows = [
+    ["tu-mt-exact", "my_memory_tool"],
+    ["tu-mt-mcp", "mcp__my_memory_server__call"],
+    ["tu-mt-conflict", "read"],
+  ];
+  rows.forEach(([id, tool], index) => {
+    insert.run(id, M, `${id}-call`, tool, "allowed", "completed", manifest.nowMs + index, manifest.nowMs + index + 1, 1000);
+  });
+  writer.close();
+}
+const sigCount = (snapshot, sig) => (snapshot?.events ?? []).filter((event) => eventSig(event) === sig).length;
+const memoryToolsServer = await initServer({
+  ZCODE_SESSION_DB_PATH: memoryToolsDb,
+  ZCODE_LOT_MAP_MEMORY_TOOLS: "my_memory_tool,my_memory_server,read,bad name!,, megamemory",
+});
+try {
+  const withTools = await memoryToolsServer.getBoard(M, "memory-tools-on");
+  check("memory-tools-custom-exact",
+    sigCount(withTools.snapshot, "toolCall|memory|tool.memory|done") === 3,
+    `memory done=${String(sigCount(withTools.snapshot, "toolCall|memory|tool.memory|done"))} (megamemory + своё имя + MCP)`);
+  check("memory-tools-conflict-skipped",
+    sigCount(withTools.snapshot, "toolCall|files|tool.file-read|done") === 5,
+    `files file-read done=${String(sigCount(withTools.snapshot, "toolCall|files|tool.file-read|done"))} (read не перекрыт)`);
+  check("memory-tools-unknown-ignored",
+    sigCount(withTools.snapshot, "toolCall|other|station.other|done") === 1,
+    `other done=${String(sigCount(withTools.snapshot, "toolCall|other|station.other|done"))} (только mcp__unknown-server__x)`);
+} finally {
+  await closeServer(memoryToolsServer);
+}
+// Отрицательный контроль: та же база без настройки — свои имена остаются other.
+const noToolsServer = await initServer({ ZCODE_SESSION_DB_PATH: memoryToolsDb });
+try {
+  const without = await noToolsServer.getBoard(M, "memory-tools-off");
+  check("memory-tools-off-custom-other",
+    sigCount(without.snapshot, "toolCall|memory|tool.memory|done") === 1
+    && sigCount(without.snapshot, "toolCall|other|station.other|done") === 3,
+    `memory=${String(sigCount(without.snapshot, "toolCall|memory|tool.memory|done"))} other=${String(sigCount(without.snapshot, "toolCall|other|station.other|done"))}`);
+} finally {
+  await closeServer(noToolsServer);
 }
 
 // 1c. Признаки работы модели (§3) на фиксированных часах NOW.
@@ -1450,14 +1517,53 @@ try {
   await closeServer(walPos);
 }
 
+// 6b. Каталог без прав на запись: sidecar WAL/SHM создать нельзя → деградация.
+// Windows — прежний отказ через icacls (запрет записи Everyone на каталог с
+// наследованием и на файл БД). POSIX — снятие бита записи с каталога и файла
+// через chmod. Восстановление режима — в finally до проверки listDir и rmSync,
+// иначе харнесс не сможет ни прочитать каталог, ни удалить файл.
+// Под root (например, в контейнере) chmod не мешает записи: ядро игнорирует
+// биты прав для root, поэтому ожидаемая деградация может не наступить. Это
+// ограничение окружения, а не ослабление проверки — для POSIX-прогона нужен
+// непривилегированный пользователь.
+const POSIX_WRITE_BITS = 0o222;
 const roDir = DIRS.walRoDir;
 const roDb = join(roDir, "db.sqlite");
 const listDir = () => readdirSync(roDir).sort().join(",");
 const filesBefore = listDir();
-execSync(`icacls "${roDir}" /deny "*S-1-5-32-545:(OI)(CI)(W)"`, { stdio: "pipe" });
-execSync(`icacls "${roDb}" /deny "*S-1-5-32-545:(W)"`, { stdio: "pipe" });
+let restoredModes = null;
+const denyWrite = () => {
+  if (process.platform === "win32") {
+    execSync(`icacls "${roDir}" /deny "*S-1-5-32-545:(OI)(CI)(W)"`, { stdio: "pipe" });
+    execSync(`icacls "${roDb}" /deny "*S-1-5-32-545:(W)"`, { stdio: "pipe" });
+    return;
+  }
+  const dirMode = statSync(roDir).mode;
+  const fileMode = statSync(roDb).mode;
+  restoredModes = [
+    [roDir, dirMode],
+    [roDb, fileMode],
+  ];
+  chmodSync(roDir, dirMode & ~POSIX_WRITE_BITS);
+  chmodSync(roDb, fileMode & ~POSIX_WRITE_BITS);
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    console.log("WARN wal-ro-dir: POSIX-проверка запущена под root — chmod не ограничивает запись, деградация может не наступить");
+  }
+};
+const restoreWrite = () => {
+  if (process.platform === "win32") {
+    execSync(`icacls "${roDir}" /remove:d "*S-1-5-32-545"`, { stdio: "pipe" });
+    execSync(`icacls "${roDb}" /remove:d "*S-1-5-32-545"`, { stdio: "pipe" });
+    return;
+  }
+  if (restoredModes !== null) {
+    for (const [path, mode] of restoredModes) chmodSync(path, mode);
+    restoredModes = null;
+  }
+};
 let walRoSnapshot = null;
 try {
+  denyWrite();
   const walRo = await initServer({ ZCODE_SESSION_DB_PATH: roDb });
   try {
     const snap = await walRo.getBoard(manifest.sessions.wal, "wal-ro-dir");
@@ -1468,8 +1574,7 @@ try {
     await closeServer(walRo);
   }
 } finally {
-  execSync(`icacls "${roDir}" /remove:d "*S-1-5-32-545"`, { stdio: "pipe" });
-  execSync(`icacls "${roDb}" /remove:d "*S-1-5-32-545"`, { stdio: "pipe" });
+  restoreWrite();
 }
 check("wal-ro-dir-no-sidecar-created", listDir() === filesBefore, `каталог не изменён: ${listDir()}`);
 rmSync(roDb, { force: true });

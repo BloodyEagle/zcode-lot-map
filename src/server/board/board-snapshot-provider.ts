@@ -25,9 +25,11 @@ import {
   normalizeEpochMs,
   normalizeTime,
   opaqueKey,
+  resolveMemoryToolRules,
   statusFromPartState,
   statusFromToolUsage,
   strongerStatus,
+  type MemoryToolRules,
 } from "./classify";
 
 /**
@@ -372,7 +374,12 @@ function modelGapEvent(
   };
 }
 
-function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: number): Assembled {
+function assembleEvents(
+  data: SessionWindowData,
+  limits: SnapshotLimits,
+  nowMs: number,
+  memoryRules: MemoryToolRules = resolveMemoryToolRules(),
+): Assembled {
   const events: BoardEventV1[] = [];
 
   // Признак «модель работает» (§3): запрос в полёте ИЛИ свежее обновление
@@ -529,7 +536,7 @@ function assembleEvents(data: SessionWindowData, limits: SnapshotLimits, nowMs: 
       startedAt: entry.startedAt,
       endedAt: status === "running" ? null : entry.endedAt,
     });
-    const classified = classifyTool(entry.toolName);
+    const classified = classifyTool(entry.toolName, memoryRules);
     const detail = detailFor(entry.toolName, entry);
     const event: BoardEventV1 = {
       key,

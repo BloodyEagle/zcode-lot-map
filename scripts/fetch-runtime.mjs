@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-// Скачивает закреплённый Node runtime для поставляемого пакета (только Windows x64).
+// LEGACY dev-инструмент, необязательный для universal-пакета 0.3.6.
+// Скачивает закреплённый Node runtime только для старого Windows-артефакта 0.3.5
+// (plugins/lot-map/runtime/node.exe + LICENSE, только Windows x64, PowerShell).
+// В universal-пакете Node не бандлится: манифест использует command "node", а Node
+// предоставляет хост (ZCode Desktop fallback). Поэтому в сборке/check-package этот
+// скрипт не участвует; скрипт сохранён для воспроизводимости релиза 0.3.5.
 // Запуск вручную: node scripts/fetch-runtime.mjs. Требует сеть и PowerShell.
 // Результат: plugins/lot-map/runtime/node.exe + LICENSE. В git-исходники не входит.
 import { createHash } from "node:crypto";
@@ -69,7 +74,7 @@ const unpackedExe = join(stagePath, `node-v${NODE_VERSION}-win-x64`, "node.exe")
 const unpackedLicense = join(stagePath, `node-v${NODE_VERSION}-win-x64`, "LICENSE");
 if (!existsSync(unpackedExe)) fail("node.exe not found in the unpacked archive");
 
-// 5. Кладём только node.exe и LICENSE в пакет.
+// 5. Кладём только node.exe и LICENSE в plugins/lot-map/runtime (legacy Windows-путь).
 mkdirSync(runtimeDir, { recursive: true });
 copyFileSync(unpackedExe, join(runtimeDir, "node.exe"));
 if (existsSync(unpackedLicense)) {
@@ -79,6 +84,8 @@ if (existsSync(unpackedLicense)) {
 }
 
 const exeBytes = readFileSync(join(runtimeDir, "node.exe")).byteLength;
+console.log(`fetch-runtime: LEGACY dev tool — Node нужен только для Windows-артефакта 0.3.5;`);
+console.log(`fetch-runtime: universal-пакет 0.3.6 использует command "node" и этот шаг пропускает.`);
 console.log(`fetch-runtime: node v${NODE_VERSION} placed in ${runtimeDir}`);
 console.log(`fetch-runtime: node.exe size ${String(Math.round(exeBytes / (1024 * 1024)))} MiB — зафиксируйте размер в отчёте G1 (план §4)`);
 rmSync(root, { recursive: true, force: true });

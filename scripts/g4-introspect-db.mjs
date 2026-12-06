@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Интроспекция схемы session-БД (read-only, только имена/типы/счётчики).
 // Никакого контента значений в выводе — только схемы, ключи JSON и агрегаты.
-// Запуск: node scripts/g4-introspect-db.mjs db=C:/t/.../db.sqlite
+// Запуск: node scripts/g4-introspect-db.mjs db=<путь к db.sqlite>
 import { DatabaseSync } from "node:sqlite";
 import { statSync } from "node:fs";
 
