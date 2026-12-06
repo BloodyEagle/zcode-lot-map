@@ -22,12 +22,21 @@ to do and show everything we wanted, but we are working on it. The MIT notice is
 
 ## Status
 
-Current release — [v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5): live subagent
-statuses (`interrupted`/`error` turn the "Agents" station off; service requests are not
-counted as model work), avatars of running subagents (only `running`, one per child, up to 8,
-reduced motion respected, gone on `done`/`error`/`unknown`) and a legible red fault counter.
+Current version — **0.3.6**: one universal package for ZCode Desktop on Windows x64,
+Linux x64/arm64 and macOS arm64/x64. Node is no longer bundled; the host provides it
+(ZCode Desktop fallback, Node 24). On the map: the subagent orbit is 10 px further out
+(41/34/37), the call pulse is a three-particle cascade (~50 px gap), working subagents
+get rich face animations (expressions and motions, phases keyed by the child), and the
+avatar colour follows the key. The Memory station gains the `memoryTools` setting — a
+list of names/MCP servers additive to the built-in `memory`/`mcp__megamemory__`.
+The previous release —
+[v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5) — remains
+Windows x64 only: live subagent statuses (`interrupted`/`error` turn the "Agents" station
+off; service requests are not counted as model work), avatars of running subagents
+(only `running`, one per child, up to 8, reduced motion respected, gone on
+`done`/`error`/`unknown`) and a legible red fault counter.
 
-Previous version — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4):
+Earlier — [v0.3.4](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.4):
 rendering parity with the original `alexeyw/lot-map` (MIT) — station icons, arc arrows, the
 diverging ring, route curves, `×N`/error badges, SMIL animations; local time in the feed;
 scrolling only in the event list, the map stays put; the running model name in the center;
@@ -62,28 +71,33 @@ and a completed turn — "no data".
 | `src/server/` | `transport/server-factory.ts` (registrations), `main.ts` (stdio input), `db/` (read-only SQLite), `board/` (snapshot + tool classification) |
 | `src/ui/` | `bootstrap/panel-app.ts` (page: RPC/lifecycle, theme, i18n), `map/board-map.ts` (geometry and SVG map), `panel-template.html` |
 | `plugins/` | Source manifests and the place for local build artifacts: `marketplace.json` + `lot-map/.zcode-plugin/plugin.json`. May contain old bundles, so it is not used as an install source |
-| `scripts/` | `build-spike.mjs`, `fetch-runtime.mjs`, `check-package.mjs`, `print-descriptor.mjs`, `leak-guard.mjs` |
+| `scripts/` | `build-spike.mjs`, `check-package.mjs`, `print-descriptor.mjs`, `leak-guard.mjs`; `fetch-runtime.mjs` — legacy dev-only tool for the Windows 0.3.5 artifact, not used by the universal package |
 | `docs/g1-manual-checklist.md` | G1 manual verification steps in Desktop |
 
 ## Commands
 
 ```sh
-npm install && npm run build && npm run fetch-runtime && npm run check-package
+npm install && npm run build && npm run check-package
 npm run print-descriptor
 ```
+
+`npm run fetch-runtime` is a legacy dev-only step for the Windows 0.3.5 artifact;
+the universal package does not use it.
 
 Manual install and verification — `docs/g1-manual-checklist.md`. Do not run
 anything from the workspace as a plugin: the installed copy lives in the ZCode cache.
 
 ## Installation
 
-**Requirements:** Windows x64 and ZCode Desktop 4.1.2.11125 (verified host).
-The plugin needs no Node or npm — the runtime ships in the package.
+**Requirements:** ZCode Desktop 4.1.2.11125 (verified host) on Windows x64,
+Linux x64/arm64 or macOS arm64/x64. One universal ZIP serves all desktop platforms.
+The plugin needs no bundled Node and no npm: Node is provided by the host
+(ZCode Desktop fallback, Node 24). A plain CLI without a system Node needs Node 24
+installed separately.
 
-The ready package is published in the
-[v0.3.5](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.5) release:
+The ready package is published in the [0.3.6 release](https://github.com/BloodyEagle/zcode-lot-map/releases/tag/v0.3.6):
 
-1. Download `lot-map-0.3.5-windows-x64.zip` and `SHA256SUMS.txt` from the release page.
+1. Download `lot-map-0.3.6.zip` (universal) and `SHA256SUMS.txt` from the release page.
 2. Verify the archive SHA-256 against `SHA256SUMS.txt`.
 3. Unpack the archive into any permanent directory; the marketplace root is the
    directory with `marketplace.json`. After installation do not move or delete
@@ -110,5 +124,5 @@ If the panel shows "data unavailable": open it next to a saved chat; check
 `Session DB path`; click "Refresh".
 
 Local build — the same path for a developer: the install source comes from the
-build directory with `marketplace.json` (for example `<build-dir>\marketplace`),
+build directory with `marketplace.json` (for example `<build-dir>/marketplace`),
 not from the source `plugins/` and not from the `lot-map/` subfolder. Build order — in "Commands".

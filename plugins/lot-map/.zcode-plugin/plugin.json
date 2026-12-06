@@ -1,6 +1,6 @@
 {
   "name": "lot-map",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Metadata of the current chat next to the chat. Manual open, graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
   "description_i18n": {
     "ru": "Метаданные текущего чата рядом с чатом. Ручное открытие, графическая карта станций, снимок из read-only SQLite, без обращений к модели и фоновых чтений."
@@ -11,13 +11,14 @@
   "mcpServers": {
     "board": {
       "type": "stdio",
-      "command": "${ZCODE_PLUGIN_ROOT}/runtime/node.exe",
+      "command": "node",
       "args": ["${ZCODE_PLUGIN_ROOT}/server/board-server.mjs"],
       "cwd": "${ZCODE_PLUGIN_ROOT}",
       "env": {
         "ZCODE_SESSION_DB_PATH": "${user_config.sessionDbPath}",
         "ZCODE_LOT_MAP_CONTEXT_WINDOW": "${user_config.contextWindow}",
-        "ZCODE_LOT_MAP_MOTION": "${user_config.motion}"
+        "ZCODE_LOT_MAP_MOTION": "${user_config.motion}",
+        "ZCODE_LOT_MAP_MEMORY_TOOLS": "${user_config.memoryTools}"
       }
     }
   },
@@ -39,6 +40,12 @@
       "title": "Animations",
       "description": "On — full animations regardless of the system setting; off — follow the system setting. Включено — полные анимации независимо от системной настройки; выключено — по системе.",
       "default": false
+    },
+    "memoryTools": {
+      "type": "string",
+      "title": "Memory tools",
+      "description": "Optional. Extra tool names or MCP servers that belong to the Memory station, comma-separated, without mcp__. Additive to the built-in memory and mcp__megamemory__. Unknown names are ignored; a name already owned by another station is skipped. Необязательно. Дополнительные имена инструментов или MCP-серверов, относящихся к станции «Память», через запятую, без mcp__. Аддитивно к вшитым memory и mcp__megamemory__. Неизвестные имена игнорируются; имя, уже занятое другой станцией, пропускается.",
+      "default": ""
     }
   },
   "ui": {

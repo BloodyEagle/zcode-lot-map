@@ -237,21 +237,67 @@
       stroke-width: 1;
       paint-order: stroke fill;
     }
-    .lm-face-lids { transform-box: fill-box; transform-origin: 50%; }
+    .lm-face-lids,
+    .lm-face-bounce,
+    .lm-face-morph,
+    .lm-face-float { transform-box: fill-box; transform-origin: 50%; }
     .lm-face [data-eye-expression] { display: none; }
-    .lm-face[data-expression="pill"] [data-eye-expression="pill"] { display: inline; }
+    .lm-face[data-expression="pill"] [data-eye-expression="pill"],
+    .lm-face[data-expression="dots"] [data-eye-expression="dots"],
+    .lm-face[data-expression="happy"] [data-eye-expression="happy"],
+    .lm-face[data-expression="sleepy"] [data-eye-expression="sleepy"],
+    .lm-face[data-expression="focused"] [data-eye-expression="focused"],
+    .lm-face[data-expression="sad"] [data-eye-expression="sad"],
+    .lm-face[data-expression="confused"] [data-eye-expression="confused"] { display: inline; }
     .lm-face-closed { opacity: 0; }
-    .lm-face[data-motion="scanning"] .lm-face-lids {
+    /* Моргание и взгляд — базовые, присутствуют при любом движении (кроме reduce). */
+    .lm-face[data-motion="scanning"] .lm-face-lids,
+    .lm-face[data-motion="morph"] .lm-face-lids,
+    .lm-face[data-motion="float"] .lm-face-lids,
+    .lm-face[data-motion="shake"] .lm-face-lids,
+    .lm-face[data-motion="hop"] .lm-face-lids,
+    .lm-face[data-motion="dot-float"] .lm-face-lids {
       animation: lm-face-blink 2.8s ease-in-out infinite;
       animation-delay: var(--lm-blink-delay, 0ms);
     }
-    .lm-face[data-motion="scanning"] .lm-face-closed {
+    .lm-face[data-motion="scanning"] .lm-face-closed,
+    .lm-face[data-motion="morph"] .lm-face-closed,
+    .lm-face[data-motion="float"] .lm-face-closed,
+    .lm-face[data-motion="shake"] .lm-face-closed,
+    .lm-face[data-motion="hop"] .lm-face-closed,
+    .lm-face[data-motion="dot-float"] .lm-face-closed {
       animation: lm-face-closed-blink 2.8s ease-in-out infinite;
       animation-delay: var(--lm-blink-delay, 0ms);
     }
-    .lm-face[data-motion="scanning"] .lm-face-eyes {
+    .lm-face[data-motion="scanning"] .lm-face-eyes,
+    .lm-face[data-motion="morph"] .lm-face-eyes,
+    .lm-face[data-motion="float"] .lm-face-eyes,
+    .lm-face[data-motion="shake"] .lm-face-eyes,
+    .lm-face[data-motion="hop"] .lm-face-eyes,
+    .lm-face[data-motion="dot-float"] .lm-face-eyes {
       animation: lm-face-glance 6.4s ease-in-out infinite;
       animation-delay: var(--lm-glance-delay, 0ms);
+    }
+    /* Движения: morph — форма, float/shake/hop — вся группа, dot-float — точки. */
+    .lm-face[data-motion="morph"] .lm-face-morph {
+      animation: lm-face-morph 3.6s ease-in-out infinite;
+      animation-delay: var(--lm-move-delay, 0ms);
+    }
+    .lm-face[data-motion="float"] .lm-face-float {
+      animation: lm-face-float 3.2s ease-in-out infinite;
+      animation-delay: var(--lm-move-delay, 0ms);
+    }
+    .lm-face[data-motion="shake"] .lm-face-float {
+      animation: lm-face-shake 0.9s ease-in-out infinite;
+      animation-delay: var(--lm-move-delay, 0ms);
+    }
+    .lm-face[data-motion="hop"] .lm-face-float {
+      animation: lm-face-hop 1.6s ease-in-out infinite;
+      animation-delay: var(--lm-move-delay, 0ms);
+    }
+    .lm-face[data-motion="dot-float"] [data-eye-expression="dots"] {
+      animation: lm-face-dot-float 2.4s ease-in-out infinite;
+      animation-delay: var(--lm-move-delay, 0ms);
     }
     @keyframes lm-face-blink {
       0%, 70%, 100% { opacity: 1; transform: scaleY(1); }
@@ -265,6 +311,31 @@
       0%, 62%, 100% { transform: translateX(0); }
       70%, 80% { transform: translateX(-3px); }
       88% { transform: translateX(0); }
+    }
+    @keyframes lm-face-morph {
+      0%, 100% { transform: scaleY(1); }
+      50% { transform: scaleY(0.45); }
+    }
+    @keyframes lm-face-float {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-2px); }
+    }
+    @keyframes lm-face-shake {
+      0%, 100% { transform: translateX(0) rotate(0deg); }
+      20% { transform: translateX(-1.5px) rotate(-4deg); }
+      40% { transform: translateX(1.5px) rotate(4deg); }
+      60% { transform: translateX(-1px) rotate(-2deg); }
+      80% { transform: translateX(1px) rotate(2deg); }
+    }
+    @keyframes lm-face-dot-float {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-2px); }
+    }
+    @keyframes lm-face-hop {
+      0%, 100% { transform: translateY(0); }
+      30% { transform: translateY(-3px); }
+      50% { transform: translateY(0); }
+      70% { transform: translateY(-1.5px); }
     }
 
     /* Пульсы, рябь и луч: цвет — из закрытой палитры, геометрия — SMIL. */

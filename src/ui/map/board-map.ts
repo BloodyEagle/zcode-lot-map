@@ -57,6 +57,12 @@ const clockSec = (ms: number): string => `${(ms / 1000).toFixed(3)}s`;
 
 // Тайминги оригинала (hooks/draw.ts, MIT) — перенесены вместе с функциями.
 const PULSE_MS = 800;
+/**
+ * Каскад пульса (0.3.6): следующая частица стартует, когда лидер прошёл столько
+ * пикселей пути. Задержка пересчитывается в миллисекунды по фактической длине
+ * пути: `delayMs = offsetPx / pathLengthPx * PULSE_MS`.
+ */
+const PULSE_CASCADE_OFFSET_PX = 50;
 const RIPPLE_MS = 450;
 const GLOW_MS = 3200;
 const DONE_MS = 1100;
@@ -639,9 +645,10 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
   };
 
   // Пульс «туда» (0.3.4, как в оригинале): три кружка с хвостом летят от ядра
-  // к станции по линии спицы; цвет — CSS (.map-pulse / --error). Начало всегда
-  // 0: событие, увиденное через опрос 2 с, должно долететь (осознанное
-  // отклонение от оригинала с поправкой на возраст).
+  // к станции по линии спицы; цвет — CSS (.map-pulse / --error). Лидер (самый
+  // большой) стартует в 0, остальные — каскадом с задержкой по пиксельному сдвигу
+  // (0.3.6). Начало лидера всегда 0: событие, увиденное через опрос 2 с, должно
+  // долететь (осознанное отклонение от оригинала с поправкой на возраст).
   const pulsePath = (a: Point, b: Point): string => `M${n1(a.x)} ${n1(a.y)}L${n1(b.x)} ${n1(b.y)}`;
   const pulseGroup = (
     station: StationId,
@@ -654,7 +661,11 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
     if (station === "memory") classes.push("map-pulse--memory");
     if (layout === "narrow" && Math.abs(b.x - a.x) > 0.5) classes.push("map-pulse--branch");
     if (direction === "back" && failed) classes.push("map-pulse--error");
-    const group = svgEl("g", { class: classes.join(" ") }) as SVGGElement;
+    const group = svgEl("g", {
+      class: classes.join(" "),
+      "data-pulse-path-length": n1(Math.hypot(b.x - a.x, b.y - a.y) || 1),
+      "data-pulse-offset-px": String(PULSE_CASCADE_OFFSET_PX),
+    }) as SVGGElement;
     if (direction === "back") {
       // Возврат — один кружок, без хвоста.
       const dot = svgEl("circle", { r: "2.6", opacity: "0" });
@@ -674,10 +685,21 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       group.append(dot);
       return group;
     }
+    const pathLengthPx = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    /** Задержка ступени каскада: сдвиг в пикселях → доля длины пути → время. */
+    const cascadeDelayMs = (k: number): number =>
+      (PULSE_CASCADE_OFFSET_PX * k / pathLengthPx) * PULSE_MS;
     for (let k = 0; k < 3; k += 1) {
       const peak = n1(1 - 0.36 * k);
-      const begin = k === 0 ? "0s" : `-${(0.045 * k).toFixed(3)}s`;
-      const dot = svgEl("circle", { r: n1(3.8 * (1 - 0.27 * k)), opacity: "0" });
+      const delayMs = cascadeDelayMs(k);
+      const begin = k === 0 ? "0s" : clockSec(delayMs);
+      const dot = svgEl("circle", {
+        r: n1(3.8 * (1 - 0.27 * k)),
+        opacity: "0",
+        "data-pulse-index": String(k),
+        "data-pulse-delay-ms": n1(delayMs),
+        "data-pulse-offset-px": n1(PULSE_CASCADE_OFFSET_PX * k),
+      });
       dot.append(
         svgEl("animateMotion", { path: pulsePath(a, b), begin, dur: clockSec(PULSE_MS), fill: "freeze" }),
       );
@@ -1024,7 +1046,9 @@ export function renderBoardMap(snapshot: BoardSnapshotV1, options: MapRenderOpti
       const orbit = createAgentOrbit({
         events: snapshot.events,
         center: position,
-        orbitRadius: nodeRadius + 9,
+        // 0.3.6: орбита отодвинута от узла на +10 px (nodeRadius + 9 → + 19),
+        // чтобы аватары не липнули к кольцу станции и подписям.
+        orbitRadius: nodeRadius + 19,
         avatarSize: layout === "wide" ? 14 : 10,
         nowMs,
         reducedMotion,

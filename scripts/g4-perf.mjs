@@ -3,18 +3,20 @@
 // синтетической БД (план §6: LIMIT ограничивает ответ, а не скан/сортировку).
 // Запросы повторяют тексты src/server/db/read-session.ts — при изменении
 // адаптера синхронизировать вручную.
-// Запуск: node scripts/g4-perf.mjs db=C:/t/g4synth/big/db.sqlite [manifest=<путь>] [runs=30]
+// Запуск: node scripts/g4-perf.mjs db=<путь к big/db.sqlite> [manifest=<путь>] [runs=30]
 // manifest= указывает manifest.json явно; без него он ищется рядом с db=
 // (родитель каталога db=) — отсутствие файла должно давать падение, а не подстановку.
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const arg = (name, fallback) => {
   const found = process.argv.slice(2).find((a) => a.startsWith(`${name}=`));
   return found ? found.slice(name.length + 1) : fallback;
 };
-const dbPath = arg("db", "C:/t/g4synth/big/db.sqlite");
+// Дефолт совпадает с out у g4-synth-db.mjs/g4-adapter-checks.mjs.
+const dbPath = arg("db", join(tmpdir(), "lot-map-g4synth", "big", "db.sqlite"));
 const runs = Number(arg("runs", "30"));
 // manifest.json — из каталога фикстур: по умолчанию это родитель каталога db=,
 // явный manifest= переопределяет путь (F5).

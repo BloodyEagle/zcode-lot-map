@@ -4,7 +4,7 @@
 // system/developer, messages, вложения; отдельно — скан маркеров плагина.
 // Печатает ТОЛЬКО названия различающихся полей, счётчики и хеш-префиксы —
 // никаких тел запросов, заголовков, ключей и сырых ID.
-// Запуск: node scripts/g3-modelio-diff.mjs profileRoot=C:\t\<g3-профиль> [label1=файл.jsonl ...]
+// Запуск: node scripts/g3-modelio-diff.mjs profileRoot=<каталог профиля> [label1=файл.jsonl ...]
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, basename } from "node:path";

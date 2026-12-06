@@ -129,7 +129,7 @@
   },
   "baseline": {
     "host": "ZCode Desktop 4.0.0 (appVersion 4.0.0, buildCommitId 3bc8a247, installed build 4.0.0.10870)",
-    "os": "Windows 10 x64 (10.0.19045)",
+    "os": "универсальный пакет 0.3.6 (Windows/Linux/macOS); проверено на Windows 10 x64 (10.0.19045), Linux/macOS — not-run",
     "protocolNote": "базовая спецификация для этапа привязки — MCP spec 2025-11-25 (resources/subscribe контракт); фактическая версия согласуется при initialize",
     "sdk": {
       "@modelcontextprotocol/server": "2.4.0",
@@ -139,10 +139,10 @@
       "peerNote": "ext-apps@2.0.4 peerDeps: core/client/server ^2.0.0, zod ^4.2.0; engines node >=20"
     },
     "deliveredRuntime": {
-      "node": "v24.22.3",
-      "platform": "win-x64",
-      "source": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip",
-      "verifiedBy": "SHASUMS256.txt (sha256) — проверяет scripts/fetch-runtime.mjs",
+      "node": "host-provided",
+      "platform": "any (Windows/Linux/macOS)",
+      "source": "Node предоставляет хост (ZCode Desktop fallback, Node 24); плагин вызывает command: \"node\", runtime в комплект 0.3.6 не входит",
+      "verifiedBy": "npm run fetch-runtime — legacy-путь 0.3.5 (win-x64, node v24.22.3, SHASUMS256.txt); в универсальном пакете не используется",
       "sqliteNote": "node:sqlite стабилен в ветке 24; JSON-функции SQLite проверяются в этапе 3"
     }
   },

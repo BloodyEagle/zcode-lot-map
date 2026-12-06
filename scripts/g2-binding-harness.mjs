@@ -3,12 +3,12 @@
 // Эмулирует wire хоста 4.0.0: initialize, tools/list, tools/call с _meta
 // (обе формы session_id, конфликт, отсутствие, неверный тип, remote, scope).
 // Запуск: node scripts/g2-binding-harness.mjs (после npm run build).
-// G6: node scripts/g2-binding-harness.mjs db=C:/t/<synth>/profile1/db.sqlite
+// G6: node scripts/g2-binding-harness.mjs db=<абс-путь к profile1/db.sqlite фикстур>
 // — позитивные случаи против БД фикстур (сессии HA/HB из g4-synth-db).
 // Выход 0 — все проверки прошли; 1 — есть FAIL.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,19 @@ if (serverArg !== undefined) {
 const serverPath = serverArg === undefined
   ? DEFAULT_SERVER_PATH
   : (isAbsolute(serverArg) ? serverArg : resolve(root, serverArg));
+
+// Ожидаемая версия сервера — version из манифеста проверяемого пакета
+// (.zcode-plugin/plugin.json рядом с server/board-server.mjs). Харнесс не
+// захардкивает версию, поэтому один и тот же прогон пригоден для любого
+// кандидата (универсальная версия 0.3.6). Отсутствие манифеста — явный отказ,
+// как и при ошибке пути server=.
+const pluginRoot = dirname(dirname(serverPath));
+const manifestPath = join(pluginRoot, ".zcode-plugin", "plugin.json");
+if (!existsSync(manifestPath)) {
+  console.error(`plugin manifest not found: ${manifestPath}`);
+  process.exit(1);
+}
+const expectedServerVersion = JSON.parse(readFileSync(manifestPath, "utf8")).version;
 
 // 0.3.4: пустая настройка sessionDbPath — авто-режим, и без db= дочерний
 // сервер иначе взял бы кандидата из реального дома (на этой машине рабочий
@@ -132,7 +145,7 @@ try {
   });
   check(
     "h-init",
-    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === "0.3.4",
+    initResult.result?.serverInfo?.name === "lot-map" && initResult.result?.serverInfo?.version === expectedServerVersion,
     `serverInfo=${JSON.stringify(initResult.result?.serverInfo)}`,
   );
   const caps = initResult.result?.capabilities ?? {};

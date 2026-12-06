@@ -1,4 +1,4 @@
-// bun --install=force run scripts/g6-ui-late-response.mjs <panel.html> <sha256> <new-trace.jsonl>
+// Run: node scripts/g6-ui-late-response.mjs <panel.html> <sha256> <new-trace.jsonl> (Bun optional)
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";

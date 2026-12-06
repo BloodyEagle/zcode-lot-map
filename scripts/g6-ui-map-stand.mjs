@@ -1,4 +1,4 @@
-// bun --install=force run scripts/g6-ui-map-stand.mjs <panel.html> <sha256> <trace.jsonl>
+// Запуск: node scripts/g6-ui-map-stand.mjs <panel.html> <sha256> <trace.jsonl> (Bun опционален)
 // Стенд графической карты: панель в iframe заданной ширины, поддельный хост,
 // сценарии по ?case=. Каждое утверждение пишется в трассу JSONL как pass/fail.
 import { createHash } from "node:crypto";
@@ -65,6 +65,10 @@ function host() {
     you: "active", model: "active", shell: "active", files: "idle", browser: "attention",
     network: "active", memory: "idle", skills: "active", agents: "attention", other: "unknown",
   };
+  // 0.3.6: выражения/движения лица и палитра ZCode — тот же набор, что в UI.
+  const FACE_EXPRESSIONS = ["pill", "dots", "happy", "sleepy", "focused", "sad", "confused"];
+  const FACE_MOTIONS = ["scanning", "morph", "float", "shake", "hop", "dot-float"];
+  const FACE_PALETTE = ["#54B9A6", "#F19D38", "#6464EF", "#885CF5", "#3C82F6", "#ED712E", "#EB4699", "#5BC67A", "#EA4045"];
   // Минуты — в пределах 0–59: фикстура на 60+ событий не должна давать
   // невалидное время вида 12:60:00Z (гигиена QA 0.3.4).
   const ev = (key, station, labelKey, kind, status, minute) => {
@@ -348,6 +352,24 @@ function host() {
           y: Number(el.dataset.orbitY),
           motion: el.dataset.orbitMotion,
           expression: el.querySelector(".lm-face")?.dataset.expression ?? null,
+          faceMotion: el.querySelector(".lm-face")?.dataset.motion ?? null,
+          faceOrder: el.dataset.faceOrder ?? null,
+          facePhase: Number(el.dataset.facePhase),
+          faceClips: el.dataset.faceClips ?? null,
+          faceNowMs: Number(el.dataset.faceNowMs),
+          faceColor: el.dataset.faceColor ?? null,
+          faceBodyColor: (() => {
+            const face = el.querySelector(".lm-face");
+            return face === null ? null : getComputedStyle(face).getPropertyValue("--lm-face-body").trim();
+          })(),
+          blinkDelay: (() => {
+            const lids = el.querySelector(".lm-face-lids");
+            return lids === null ? null : getComputedStyle(lids).animationDelay;
+          })(),
+          glanceDelay: (() => {
+            const eyes = el.querySelector(".lm-face-eyes");
+            return eyes === null ? null : getComputedStyle(eyes).animationDelay;
+          })(),
           offsetPath: computed.offsetPath,
           offsetDistance: computed.offsetDistance,
           animationName: computed.animationName,
@@ -418,6 +440,22 @@ function host() {
       gaps.push(index === sorted.length - 1 ? 360 - sorted[index] + sorted[0] : next - sorted[index]);
     }
     return gaps;
+  }
+
+  // 0.3.6: ролик лица в момент faceNowMs. faceClips уже в переставленном
+  // порядке; тот же алгоритм, что в agent-orbit.ts — проверяем детерминизм.
+  function faceClipAt(avatar) {
+    const clips = String(avatar.faceClips).split(",").map((part) => {
+      const [expression, motion, ms] = part.split(":");
+      return { expression, motion, ms: Number(ms) };
+    });
+    const total = clips.reduce((sum, clip) => sum + clip.ms, 0);
+    let t = (avatar.faceNowMs + avatar.facePhase) % total;
+    for (const clip of clips) {
+      if (t < clip.ms) return clip;
+      t -= clip.ms;
+    }
+    return clips[clips.length - 1];
   }
 
   // Реальные габариты аватаров в координатах viewBox по data-agent-key:
@@ -684,7 +722,7 @@ function host() {
     if (![
       "map-normal", "map-new-revision", "map-model-turn", "map-recovery", "map-focus",
       "map-narrow", "map-empty", "map-list", "map-compact",
-      "motion-pulse-out", "motion-pulse-back", "motion-answer-ring", "motion-breathing",
+      "motion-pulse-out", "pulse-cascade-three", "motion-pulse-back", "motion-answer-ring", "motion-breathing",
       "motion-worn-spokes", "motion-route", "motion-clocks", "motion-reduced-motion",
       "motion-orbit", "motion-orbit-reduce", "motion-orbit-narrow",
       "motion-always", "motion-reduce", "feed-newest-first",
@@ -696,6 +734,7 @@ function host() {
       "agents-orbit-one", "agents-orbit-three", "agents-orbit-cap", "agents-orbit-done",
       "agents-orbit-disappear", "agents-orbit-toolcall", "agents-orbit-reduce",
       "agents-orbit-compact", "agents-orbit-narrow", "agents-orbit-wide",
+      "agents-faces-order", "agents-eyes-desync", "agents-faces-rich", "agents-orbit-colors",
       "badges-fault-two", "badges-fault-three",
       "badges-fault-two-digits", "badges-fault-three-digits",
     ].includes(caseName)) {
@@ -949,6 +988,60 @@ function host() {
       assert("motion-pulse-out-ripple", doc().querySelectorAll(".map-ripple").length >= 1, "рябь в точке прилёта");
       assert("motion-pulse-out-station", JSON.stringify(lit.highlightStations) === JSON.stringify(["shell"]),
         `stations=${JSON.stringify(lit.highlightStations)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "pulse-cascade-three") {
+      // 0.3.6: каскад трёх частиц. Лидер (большая) стартует в 0, средняя и
+      // маленькая — с задержкой offsetPx/pathLength*PULSE_MS, поэтому зазор между
+      // соседями ≥20 px и порядок большая→средняя→маленькая.
+      const rev1 = snap({ epoch: "synthetic-pulse-cascade", revision: 1, events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1)] });
+      const rev2 = snap({
+        epoch: "synthetic-pulse-cascade", revision: 2,
+        events: [ev("k-base", "files", "tool.file-read", "toolCall", "done", 1), ev("k-new", "shell", "tool.bash", "toolCall", "running", 2)],
+      });
+      plan = [rev2];
+      send(first.id, rev1);
+      await waitFor(() => (boardState().ready && boardState().stations === 10 ? boardState() : null), "каскад base");
+      await waitFor(() => (boardState().pulseOut > 0 ? boardState() : null), "каскад пульса");
+      const groups = [...doc().querySelectorAll(".map-pulse--out")];
+      assert("pulse-cascade-three-groups", groups.length === 1, `groups=${String(groups.length)}`);
+      const group = groups[0];
+      const pathLength = Number(group.dataset.pulsePathLength);
+      const offset = Number(group.dataset.pulseOffsetPx);
+      const dots = [...group.querySelectorAll("circle")];
+      assert("pulse-cascade-three-count", dots.length === 3, `circles=${String(dots.length)}`);
+      const rows = dots.map((dot) => ({
+        index: Number(dot.dataset.pulseIndex),
+        delayMs: Number(dot.dataset.pulseDelayMs),
+        offsetPx: Number(dot.dataset.pulseOffsetPx),
+        beginMs: (() => {
+          const begin = dot.querySelector("animateMotion")?.getAttribute("begin") ?? "0s";
+          return Number(begin.replace("s", "")) * 1000;
+        })(),
+        radius: Number(dot.getAttribute("r")),
+      }));
+      assert("pulse-cascade-three-indices",
+        rows.map((row) => row.index).join(",") === "0,1,2",
+        `indices=${JSON.stringify(rows.map((row) => row.index))}`);
+      assert("pulse-cascade-three-radius-order",
+        rows[0].radius > rows[1].radius && rows[1].radius > rows[2].radius,
+        `radii=${rows.map((row) => row.radius).join(",")}`);
+      const expected = rows.map((row) => (offset * row.index / pathLength) * 800);
+      assert("pulse-cascade-three-delays",
+        rows.every((row, index) => Math.abs(row.delayMs - expected[index]) <= 2),
+        `delays=${JSON.stringify(rows.map((row) => row.delayMs))} expected=${JSON.stringify(expected)} path=${String(pathLength)}`);
+      assert("pulse-cascade-three-begin",
+        rows.every((row, index) => Math.abs(row.beginMs - expected[index]) <= 2),
+        `begin=${JSON.stringify(rows.map((row) => row.beginMs))} expected=${JSON.stringify(expected)}`);
+      const gaps = rows.slice(1).map((row, index) => ((row.delayMs - rows[index].delayMs) * pathLength) / 800);
+      assert("pulse-cascade-three-gap-min", gaps.length === 2 && gaps.every((gap) => gap >= 20),
+        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")} path=${String(pathLength)}`);
+      assert("pulse-cascade-three-gap-target", gaps.length === 2 && gaps.every((gap) => Math.abs(gap - offset) <= 1),
+        `gaps=${gaps.map((gap) => gap.toFixed(2)).join(",")} offset=${String(offset)}`);
+      assert("pulse-cascade-three-leader-first", rows[0].delayMs === 0 && rows[0].offsetPx === 0,
+        `leader=${JSON.stringify(rows[0])}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
@@ -2105,8 +2198,8 @@ function host() {
     }
 
     if (caseName === "agents-orbit-wide") {
-      // Широкая компоновка (w=700): радиус 31 и размер 14 ни разу не проверялись
-      // (one/three шли на 405/700 с другими раскладками).
+      // Широкая компоновка (w=700): радиус 41 (0.3.6, nodeRadius + 19) и размер 14
+      // ни разу не проверялись (one/three шли на 405/700 с другими раскладками).
       const rev = snap({
         epoch: "synthetic-agents-orbit-wide", revision: 1,
         statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
@@ -2121,7 +2214,7 @@ function host() {
       const avatar = state.agentAvatars[0];
       assert("orbit-wide-layout", state.layout === "wide", `layout=${String(state.layout)}`);
       assert("orbit-wide-count", state.agentAvatars.length === 1, `avatars=${String(state.agentAvatars.length)}`);
-      assert("orbit-wide-radius-size", avatar.radius === 31 && avatar.size === 14,
+      assert("orbit-wide-radius-size", avatar.radius === 41 && avatar.size === 14,
         `radius=${String(avatar.radius)} size=${String(avatar.size)}`);
       assert("orbit-wide-offset-path",
         typeof avatar.offsetPath === "string" && avatar.offsetPath !== "none" && avatar.offsetPath.startsWith("path("),
@@ -2132,6 +2225,12 @@ function host() {
         state.agentCenter !== null && wideBox !== null
           && Math.abs(Math.hypot(wideBox.x + wideBox.w / 2 - state.agentCenter.x, wideBox.y + wideBox.h / 2 - state.agentCenter.y) - avatar.radius) <= 0.5,
         `center=${JSON.stringify(state.agentCenter)} box=${JSON.stringify(wideBox)} radius=${String(avatar.radius)}`);
+      // 0.3.6: +10 px не должны вывести аватар за viewBox (широкая компоновка).
+      assert("orbit-wide-inside-viewbox",
+        wideBox !== null && wideBox.x >= -0.5 && wideBox.y >= -0.5
+          && wideBox.x + wideBox.w <= wideBox.viewboxW + 0.5
+          && wideBox.y + wideBox.h <= wideBox.viewboxH + 0.5,
+        `box=${JSON.stringify(wideBox)}`);
       assert("orbit-wide-duration", avatar.animationDuration === "12s",
         `animationDuration=${String(avatar.animationDuration)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
@@ -2154,7 +2253,8 @@ function host() {
       assert("orbit-one-count", state.agentAvatars.length === 1, `avatars=${String(state.agentAvatars.length)}`);
       assert("orbit-one-index-count", avatar.index === 0 && avatar.count === 1,
         `index=${String(avatar.index)} count=${String(avatar.count)}`);
-      assert("orbit-one-status-expression", avatar.status === "running" && avatar.expression === "pill",
+      assert("orbit-one-status-expression",
+        avatar.status === "running" && FACE_EXPRESSIONS.includes(avatar.expression),
         `status=${String(avatar.status)} expression=${String(avatar.expression)}`);
       assert("orbit-one-motion", avatar.motion === "css", `motion=${String(avatar.motion)}`);
       assert("orbit-one-css-motion", state.agentMotions === 1, `agentMotions=${String(state.agentMotions)}`);
@@ -2213,7 +2313,7 @@ function host() {
         avatars.every((entry) => entry.animationDuration === "12s"),
         `durations=${JSON.stringify(avatars.map((entry) => entry.animationDuration))}`);
       assert("orbit-three-status-expression",
-        avatars.every((entry) => entry.status === "running" && entry.expression === "pill"),
+        avatars.every((entry) => entry.status === "running" && FACE_EXPRESSIONS.includes(entry.expression)),
         `statuses=${avatars.map((entry) => entry.status).join(",")} expressions=${avatars.map((entry) => entry.expression).join(",")}`);
       assert("orbit-three-offset-path",
         avatars.every((entry) => typeof entry.offsetPath === "string" && entry.offsetPath !== "none" && entry.offsetPath.startsWith("path(")),
@@ -2492,7 +2592,7 @@ function host() {
       assert("orbit-compact-layout", state.layout === "compact", `layout=${String(state.layout)}`);
       assert("orbit-compact-count", avatars.length === 2, `avatars=${String(avatars.length)}`);
       assert("orbit-compact-radius-size",
-        avatars.every((entry) => entry.radius === 24 && entry.size === 10),
+        avatars.every((entry) => entry.radius === 34 && entry.size === 10),
         `radius/size=${avatars.map((entry) => `${String(entry.radius)}/${String(entry.size)}`).join(",")}`);
       const center = state.agentCenter;
       const gaps = angleGaps(avatars.map((entry) => entry.angle));
@@ -2534,7 +2634,7 @@ function host() {
       assert("orbit-narrow-layout", state.layout === "narrow", `layout=${String(state.layout)}`);
       assert("orbit-narrow-count", avatars.length === 2, `avatars=${String(avatars.length)}`);
       assert("orbit-narrow-radius-size",
-        avatars.every((entry) => entry.radius === 27 && entry.size === 10),
+        avatars.every((entry) => entry.radius === 37 && entry.size === 10),
         `radius/size=${avatars.map((entry) => `${String(entry.radius)}/${String(entry.size)}`).join(",")}`);
       const center = state.agentCenter;
       const gaps = angleGaps(avatars.map((entry) => entry.angle));
@@ -2557,6 +2657,152 @@ function host() {
       assert("orbit-narrow-labels-present",
         agentNode !== undefined && agentNode.statusText.length > 0 && state.labelsInsideViewbox.length === 0,
         `status=${String(agentNode?.statusText)} outside=${JSON.stringify(state.labelsInsideViewbox)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-faces-order") {
+      // 0.3.6: два одновременных агента — разные порядок роликов и/или фаза.
+      const rev = snap({
+        epoch: "synthetic-faces-order", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [
+          childNow("k-face-order-a", "running", -120),
+          childNow("k-face-order-b", "running", -60),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 2 ? boardState() : null),
+        "два аватара",
+      );
+      const [a, b] = state.agentAvatars;
+      assert("faces-order-count", state.agentAvatars.length === 2, `avatars=${String(state.agentAvatars.length)}`);
+      assert("faces-order-differ",
+        a.faceOrder !== b.faceOrder || a.facePhase !== b.facePhase,
+        `orderA=${String(a.faceOrder)} orderB=${String(b.faceOrder)} phaseA=${String(a.facePhase)} phaseB=${String(b.facePhase)}`);
+      assert("faces-order-permutation", state.agentAvatars.every((entry) => {
+        const order = String(entry.faceOrder).split(",").map(Number);
+        return order.length === 8 && new Set(order).size === 8 && order.every((value) => value >= 0 && value < 8);
+      }), `orders=${JSON.stringify(state.agentAvatars.map((entry) => entry.faceOrder))}`);
+      assert("faces-order-clips", state.agentAvatars.every((entry) => {
+        const clips = String(entry.faceClips).split(",");
+        return clips.length === 8 && clips.every((part) => {
+          const [expression, motion] = part.split(":");
+          return FACE_EXPRESSIONS.includes(expression) && FACE_MOTIONS.includes(motion);
+        });
+      }), `clips=${JSON.stringify(state.agentAvatars.map((entry) => entry.faceClips))}`);
+      assert("faces-order-schedule", state.agentAvatars.every((entry) => {
+        const clip = faceClipAt(entry);
+        return clip.expression === entry.expression && clip.motion === entry.faceMotion;
+      }), `expressions=${JSON.stringify(state.agentAvatars.map((entry) => [entry.expression, entry.faceMotion]))}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-eyes-desync") {
+      // 0.3.6: фазы моргания/взгляда двух одновременных агентов не совпадают.
+      const rev = snap({
+        epoch: "synthetic-eyes-desync", revision: 1,
+        statusById: { ...NORMAL_STATION_STATUS, agents: "active" },
+        events: [
+          childNow("k-eyes-a", "running", -120),
+          childNow("k-eyes-b", "running", -60),
+        ],
+      });
+      plan = [rev];
+      send(first.id, rev);
+      const state = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 2 ? boardState() : null),
+        "два аватара",
+      );
+      const blinks = state.agentAvatars.map((entry) => entry.blinkDelay);
+      const glances = state.agentAvatars.map((entry) => entry.glanceDelay);
+      assert("eyes-desync-blink", new Set(blinks).size === 2, `blink=${JSON.stringify(blinks)}`);
+      assert("eyes-desync-glance", new Set(glances).size === 2, `glance=${JSON.stringify(glances)}`);
+      assert("eyes-desync-phase",
+        state.agentAvatars[0].facePhase !== state.agentAvatars[1].facePhase || blinks[0] !== blinks[1],
+        `phase=${JSON.stringify(state.agentAvatars.map((entry) => entry.facePhase))}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-faces-rich") {
+      // 0.3.6: расписание проигрывается — по новой ревизии на опрос (2 с),
+      // поэтому видно несколько выражений и движений; детерминизм проверяем
+      // прямым пересчётом ролика по data-face-clips/phase/now-ms.
+      const epoch = "synthetic-faces-rich";
+      const events = [childNow("k-face-rich", "running", -60)];
+      const statusById = { ...NORMAL_STATION_STATUS, agents: "active" };
+      plan = [snap({ epoch, revision: 1, statusById, events })];
+      send(first.id, plan.shift());
+      await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 1 ? boardState() : null),
+        "один аватар",
+      );
+      for (let revision = 2; revision <= 16; revision += 1) {
+        plan.push(snap({ epoch, revision, statusById, events }));
+      }
+      const seen = new Set();
+      const deadline = Date.now() + 34_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const state = boardState();
+        const avatar = state.agentAvatars[0];
+        if (avatar !== undefined) seen.add(`${String(avatar.expression)}|${String(avatar.faceMotion)}`);
+      }
+      const expressions = new Set([...seen].map((pair) => pair.split("|")[0]));
+      const motions = new Set([...seen].map((pair) => pair.split("|")[1]));
+      assert("faces-rich-expressions", expressions.size >= 4, `expressions=${JSON.stringify([...expressions])} seen=${String(seen.size)}`);
+      assert("faces-rich-motions", motions.size >= 3, `motions=${JSON.stringify([...motions])}`);
+      const last = boardState().agentAvatars[0];
+      const clip = faceClipAt(last);
+      assert("faces-rich-schedule",
+        clip.expression === last.expression && clip.motion === last.faceMotion,
+        `clip=${JSON.stringify(clip)} dom=${String(last.expression)}/${String(last.faceMotion)}`);
+      await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
+      return;
+    }
+
+    if (caseName === "agents-orbit-colors") {
+      // 0.3.6 §5a: цвет из палитры ZCode, одновременные агенты различимы,
+      // один ключ хранит цвет между ревизиями.
+      const epoch = "synthetic-orbit-colors";
+      const events = [
+        childNow("k-color-a", "running", -180),
+        childNow("k-color-b", "running", -120),
+        childNow("k-color-c", "running", -60),
+      ];
+      const statusById = { ...NORMAL_STATION_STATUS, agents: "active" };
+      plan = [snap({ epoch, revision: 1, statusById, events })];
+      send(first.id, plan.shift());
+      const firstState = await waitFor(
+        () => (boardState().ready && boardState().agentAvatars.length === 3 ? boardState() : null),
+        "три аватара",
+      );
+      const colors1 = Object.fromEntries(firstState.agentAvatars.map((entry) => [entry.key, entry.faceColor]));
+      assert("orbit-colors-count", firstState.agentAvatars.length === 3, `avatars=${String(firstState.agentAvatars.length)}`);
+      assert("orbit-colors-palette",
+        firstState.agentAvatars.every((entry) => FACE_PALETTE.includes(entry.faceColor)),
+        `colors=${JSON.stringify(firstState.agentAvatars.map((entry) => entry.faceColor))}`);
+      assert("orbit-colors-distinct",
+        new Set(firstState.agentAvatars.map((entry) => entry.faceColor)).size === 3,
+        `colors=${JSON.stringify(firstState.agentAvatars.map((entry) => entry.faceColor))}`);
+      assert("orbit-colors-body-var",
+        firstState.agentAvatars.every((entry) => String(entry.faceBodyColor).toLowerCase() === entry.faceColor.toLowerCase()),
+        `body=${JSON.stringify(firstState.agentAvatars.map((entry) => entry.faceBodyColor))}`);
+      plan = [snap({ epoch, revision: 2, statusById, events })];
+      const secondState = await waitFor(() => {
+        const state = boardState();
+        return state.ready && state.agentAvatars.length === 3
+          && state.agentAvatars[0].faceNowMs !== firstState.agentAvatars[0].faceNowMs
+          ? state
+          : null;
+      }, "повторный рендер");
+      const colors2 = Object.fromEntries(secondState.agentAvatars.map((entry) => [entry.key, entry.faceColor]));
+      assert("orbit-colors-stable", JSON.stringify(colors1) === JSON.stringify(colors2),
+        `rev1=${JSON.stringify(colors1)} rev2=${JSON.stringify(colors2)}`);
       await finish(results.every((row) => row.ok) ? "PASS" : "FAIL");
       return;
     }
