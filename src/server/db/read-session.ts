@@ -127,6 +127,17 @@ type ChildSessionDraft = {
   readonly lastOutcome: string | null;
   readonly timeCreated: number | null;
   readonly timeUpdated: number | null;
+  /**
+   * Заголовок дочерней сессии (0.3.8) — единственный доступный источник имени
+   * задачи: у ребёнка нет ни собственных частей в окне, ни чужого
+   * `state.input.description` для большинства строк. Это скаляр строки
+   * `session`; `message.data`/`part.data` по-прежнему не читаются вовсе.
+   * У реальных детей заголовок — первая строка ввода (`title_source` =
+   * `first_input`), то есть в ленту попадает начало задания, обрезанное
+   * `cleanDetail` до 120 символов, а не задание целиком. NULL/пусто —
+   * подписи нет (остаётся запасная «Агент»).
+   */
+  readonly title: string | null;
 };
 
 export type ChildSessionRow = ChildSessionDraft & {
@@ -463,11 +474,12 @@ export function readSessionData(
         lastOutcome: asString(row["last_outcome"]),
         timeCreated: asNumber(row["time_created"]),
         timeUpdated: asNumber(row["time_updated"]),
+        title: asString(row["title"]),
       });
     };
     const childRows = db
       .prepare(
-        `SELECT id, task_type, ${outcomeExpr} AS last_outcome, time_created, time_updated
+        `SELECT id, task_type, ${outcomeExpr} AS last_outcome, time_created, time_updated, title
          FROM session WHERE parent_id = ? AND task_type = 'subagent_child'${deletedFilter}
          ORDER BY time_created DESC LIMIT ?`,
       )
@@ -478,7 +490,7 @@ export function readSessionData(
       const placeholders = childIds.map(() => "?").join(",");
       const linkedRows = db
         .prepare(
-          `SELECT id, task_type, ${outcomeExpr} AS last_outcome, time_created, time_updated
+          `SELECT id, task_type, ${outcomeExpr} AS last_outcome, time_created, time_updated, title
            FROM session WHERE parent_id = ? AND id IN (${placeholders})${deletedFilter}`,
         )
         .all(sessionId, ...childIds) as Row[];

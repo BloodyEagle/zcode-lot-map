@@ -22,7 +22,11 @@ to do and show everything we wanted, but we are working on it. The MIT notice is
 
 ## Status
 
-Current version — **0.3.7**: one universal package for ZCode Desktop on Windows x64,
+Current version — **0.3.8**: a subagent is named by its task in the event feed —
+the row reads "Subagents <title> running/done" instead of "Subagents Agent running".
+The name comes from the child session title (trimmed to 120 characters); messages and
+parts of the conversation are still never read.
+Before that — **0.3.7**: one universal package for ZCode Desktop on Windows x64,
 Linux x64/arm64 and macOS arm64/x64; Node is provided by the host (ZCode Desktop
 fallback, Node 24). What is new: the "model is thinking" label is precise now —
 `modelActivity` distinguishes queue / thinking / writing / pause by the first token and

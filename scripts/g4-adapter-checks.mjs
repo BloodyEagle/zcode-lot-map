@@ -821,12 +821,26 @@ try {
       && childrenOf(agWin).length === 2,
     `events=${String(agWin?.events?.length)} childSession=${String(childrenOf(agWin).length)} truncated=${String(agWin?.coverage?.truncatedEvents)}`);
 
+  // Имя задачи — заголовок дочерней сессии (0.3.8): он выводится в detail
+  // события childSession, поэтому строка панели читается как
+  // «Субагенты <заголовок> <статус>», а не «Субагенты Агент выполняется».
+  // Проверяется и обрезка: берём длинный заголовок и сверяем его с detail.
+  const runningChild = childrenOf(agSnap).find((event) => event.status === "running");
+  check("agents-child-title-detail",
+    agChildren.length > 0 && runningChild?.detail === "synth-agents-child-running",
+    `detail работающего=${String(runningChild?.detail)}`);
+  // Длинный заголовок — тот же detail, но урезанный до 120 символов и с «…».
+  const oldChildDetail = agChildren.find((event) => event.status === "unknown")?.detail;
+  check("agents-child-title-trimmed",
+    typeof oldChildDetail === "string" && oldChildDetail.length === 120 && oldChildDetail.endsWith("…"),
+    `detail unknown=${String(oldChildDetail?.length)}`);
+
   const canaryFor = (sessionId) =>
     (manifest.canaryTargets ?? []).find((target) => target.params?.[0] === sessionId)?.canary;
-  const titleCanary = canaryFor(S.AG_RUN);
-  check("agents-title-canary-absent",
+  const titleCanary = canaryFor(S.AG);
+  check("agents-parent-title-canary-absent",
     titleCanary !== undefined && !JSON.stringify(agSnap).includes(titleCanary),
-    "title дочерней сессии не выходит в снимок");
+    "title родительской сессии не выходит в снимок");
 
   // 1c-4. Терминальные исходы дочерних сессий (interrupted/error): статусы,
   // точный endedAt, станции. Часы — те же NOW; старые проверки AG не меняются.

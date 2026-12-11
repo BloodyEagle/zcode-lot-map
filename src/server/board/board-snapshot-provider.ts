@@ -758,6 +758,11 @@ function assembleEvents(
   for (const child of data.children) {
     if (child.taskType !== "subagent_child") continue;
     const classified = classifyChild(child, nowMs);
+    // Имя задачи — заголовок дочерней сессии (0.3.8): без него в ленте стояло
+    // «Субагенты Агент выполняется», и какой именно субагент работает, было не
+    // прочитать вообще. Тот же источник, что хост уже показывает в своём списке
+    // субагентов при создании. NULL/пусто — запасная подпись по labelKey.
+    const detail = child.title === null ? null : cleanDetail(child.title);
     events.push({
       key: opaqueKey("cs", child.id),
       kind: "childSession",
@@ -766,6 +771,7 @@ function assembleEvents(
       status: classified.status,
       startedAt: normalizeEpochMs(child.timeCreated),
       endedAt: classified.endedAt,
+      ...(detail === null ? {} : { detail }),
     });
   }
 

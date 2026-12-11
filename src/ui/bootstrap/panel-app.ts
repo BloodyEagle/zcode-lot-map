@@ -928,8 +928,10 @@ function render(): void {
     for (const event of visible) {
       const row = el("div", "row", "");
       row.setAttribute("data-event-key", event.key);
+      // childSession несёт detail с 0.3.8 — заголовок дочерней сессии (имя
+      // задачи); без явного detail остаётся запасная подпись «Агент».
       const detail =
-        event.kind === "toolCall"
+        event.kind === "toolCall" || event.kind === "childSession"
           ? (event.detail ?? labelKeyLabels[event.labelKey])
           : event.kind === "modelTurn"
             ? (current.modelName ?? labelKeyLabels[event.labelKey])
