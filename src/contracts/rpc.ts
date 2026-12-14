@@ -7,7 +7,7 @@
 export const SERVER_NAME = "lot-map";
 
 /** Версия сервера; синхронно с manifest version (проверяет scripts/check-package.mjs). */
-export const SERVER_VERSION = "0.3.8";
+export const SERVER_VERSION = "0.3.9";
 
 /** Единственный RPC первого пакета. */
 export const GET_BOARD_TOOL_NAME = "get_board";

@@ -861,7 +861,7 @@ const AG_STRANGER = "sess-g4-AGENTS-stranger";
 const AG_GAP_OPEN_C = "sess-g4-AGENTS-gap-child-open";
 const AG_GAP_DONE_C = "sess-g4-AGENTS-gap-child-done";
 
-addSession(db1, { id: AG, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-parent", created: NOW - 3_600_000, updated: NOW });
+addSession(db1, { id: AG, taskType: "interactive", directory: DIR_ONE, title: CANARIES.title, created: NOW - 3_600_000, updated: NOW });
 addMessage(db1, { id: "msg-ag-u", sessionId: AG, sequence: 1, role: "user", time: NOW - 60_000 });
 addMessage(db1, { id: "msg-ag-a", sessionId: AG, sequence: 2, role: "assistant", time: NOW - 120_000 });
 
@@ -953,9 +953,9 @@ const AG_MIX_STOP = "sess-g4-AGENTS-mix-stop";
 const AG_MIX_RUN = "sess-g4-AGENTS-mix-run";
 const AG_EPOCH_C = "sess-g4-AGENTS-epoch-c";
 
-// Остановленный ребёнок: статус done, endedAt = time_updated. Заголовок — тоже
-// источник detail (0.3.8), поэтому без канарейки.
-addSession(db1, { id: AG_STOP, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-child-stop", created: NOW - 3_600_000, updated: NOW });
+// Остановленный ребёнок: статус done, endedAt = time_updated. Заголовок ребёнка —
+// источник detail (0.3.8), поэтому канарейка title перенесена на родительскую AG_STOP.
+addSession(db1, { id: AG_STOP, taskType: "interactive", directory: DIR_ONE, title: CANARIES.title, created: NOW - 3_600_000, updated: NOW });
 addSession(db1, { id: AG_STOP_C, taskType: "subagent_child", parentId: AG_STOP, directory: DIR_ONE, title: "synth-agents-child-stopped", created: NOW - 120_000, updated: NOW - 60_000, lastOutcome: "interrupted" });
 // Ошибочный ребёнок: статус error, endedAt = time_updated.
 addSession(db1, { id: AG_ERR, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-child-error", created: NOW - 3_600_000, updated: NOW });
@@ -1344,9 +1344,10 @@ const CANARY_TARGETS = [
   { canary: CANARIES.sessionUuid, db: "profile1", sql: "SELECT count(*) AS n FROM part WHERE id = ? AND json_extract(data, '$.metadata.childSessionId') = ?", params: ["prt-a-agent-bad", CANARIES.sessionUuid] },
   { canary: CANARIES.directory, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND directory = ?", params: [E, CANARIES.directory] },
   // Ребёнок-цель для канарейки title больше не нужен: с 0.3.8 заголовок ребёнка
-  // намеренно выводится в detail его события, поэтому пара «канарейка в БД /
-  // отсутствие в DTO» для детей не воспроизводится. Метка родительской сессии A
-  // остаётся: её заголовок в снимок не попадает и теперь.
+  // намеренно выводится в detail его события. Канарейки остаются на родительских
+  // сессиях A, AG и AG_STOP: их заголовки в снимок не попадают.
+  { canary: CANARIES.title, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND title = ?", params: [AG, CANARIES.title] },
+  { canary: CANARIES.title, db: "profile1", sql: "SELECT count(*) AS n FROM session WHERE id = ? AND title = ?", params: [AG_STOP, CANARIES.title] },
 ];
 
 const manifest = {

@@ -26,11 +26,11 @@ import {
   normalizeEpochMs,
   normalizeTime,
   opaqueKey,
-  resolveMemoryToolRules,
+  resolveToolRules,
   statusFromPartState,
   statusFromToolUsage,
   strongerStatus,
-  type MemoryToolRules,
+  type ToolRules,
 } from "./classify";
 
 /**
@@ -584,7 +584,7 @@ function assembleEvents(
   data: SessionWindowData,
   limits: SnapshotLimits,
   nowMs: number,
-  memoryRules: MemoryToolRules = resolveMemoryToolRules(),
+  toolRules: ToolRules = resolveToolRules(),
 ): Assembled {
   const events: BoardEventV1[] = [];
 
@@ -733,7 +733,7 @@ function assembleEvents(
       startedAt: entry.startedAt,
       endedAt: status === "running" ? null : entry.endedAt,
     });
-    const classified = classifyTool(entry.toolName, memoryRules);
+    const classified = classifyTool(entry.toolName, toolRules);
     const detail = detailFor(entry.toolName, entry);
     const event: BoardEventV1 = {
       key,
