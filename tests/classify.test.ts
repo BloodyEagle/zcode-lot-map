@@ -4,32 +4,55 @@ import {
   normalizeEpochMs,
   normalizeTime,
   opaqueKey,
+  resolveBrowserToolRules,
   resolveMemoryToolRules,
+  resolveToolRules,
   statusFromPartState,
   statusFromToolUsage,
   strongerStatus,
-  type MemoryToolRules,
+  type ToolRules,
 } from "../src/server/board/classify";
 
-const emptyRules: MemoryToolRules = { exact: new Set(), prefixes: new Set() };
+const emptyRules: ToolRules = {
+  memory: { exact: new Set(), prefixes: new Set() },
+  browser: { exact: new Set(), prefixes: new Set() },
+};
 
 describe("resolveMemoryToolRules", () => {
-  it("пусто/отсутствие настройки — пустые правила", () => {
-    expect(resolveMemoryToolRules({})).toEqual({ exact: new Set(), prefixes: new Set() });
+  it("отсутствие настройки (undefined) — дефолтный префикс mcp__megamemory__", () => {
+    const rules = resolveMemoryToolRules({});
+    expect([...rules.exact]).toEqual([]);
+    expect([...rules.prefixes]).toEqual(["mcp__megamemory__"]);
+  });
+
+  it("пустая строка и пробелы — пустые правила (дефолт не подставляется)", () => {
+    expect(resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "" })).toEqual({
+      exact: new Set(),
+      prefixes: new Set(),
+    });
     expect(resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "   " })).toEqual({
       exact: new Set(),
       prefixes: new Set(),
     });
   });
 
-  it("CSV имён даёт точные имена и mcp__-префиксы в нижнем регистре", () => {
+  it("явные mcp__-префиксы принимаются, голые mcp__/mcp___ и конфликты отбрасываются", () => {
+    const rules = resolveMemoryToolRules({
+      ZCODE_LOT_MAP_MEMORY_TOOLS:
+        " MCP__CustomMem__ , mcp__other-mem__ , mcp__ , mcp___ , mcp__codegraph__ , mcp__node_repl__ ",
+    });
+    expect([...rules.exact]).toEqual([]);
+    expect([...rules.prefixes].sort()).toEqual(["mcp__custommem__", "mcp__other-mem__"]);
+  });
+
+  it("CSV коротких имён даёт точные имена и mcp__-префиксы в нижнем регистре", () => {
     const rules = resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: " MyMemory , other-tool " });
     expect([...rules.exact].sort()).toEqual(["mymemory", "other-tool"]);
     expect([...rules.prefixes].sort()).toEqual(["mcp__mymemory__", "mcp__other-tool__"]);
   });
 
   it("имя, занятое другой вшитой станцией, пропускается", () => {
-    const rules = resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "read,bash" });
+    const rules = resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "read,bash,node_repl" });
     expect(rules.exact.size).toBe(0);
     expect(rules.prefixes.size).toBe(0);
   });
@@ -37,11 +60,63 @@ describe("resolveMemoryToolRules", () => {
   it("суффикс session/sessions без вшитого правила пропускается", () => {
     const rules = resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "notesession,somesessions" });
     expect(rules.exact.size).toBe(0);
+    expect(rules.prefixes.size).toBe(0);
   });
 
   it("невалидные имена молча игнорируются", () => {
     const rules = resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "bad name!,ok-name" });
     expect([...rules.exact]).toEqual(["ok-name"]);
+    expect([...rules.prefixes]).toEqual(["mcp__ok-name__"]);
+  });
+});
+
+describe("resolveBrowserToolRules", () => {
+  it("отсутствие настройки (undefined) — все 7 дефолтных mcp__-префиксов браузера", () => {
+    const rules = resolveBrowserToolRules({});
+    expect([...rules.exact]).toEqual([]);
+    expect([...rules.prefixes].sort()).toEqual([
+      "mcp__chrome-devtools__",
+      "mcp__chrome_dev__",
+      "mcp__firefox-devtools__",
+      "mcp__firefox__",
+      "mcp__playwright__",
+      "mcp__yandex-browser__",
+      "mcp__yandex-devtools__",
+    ]);
+  });
+
+  it("пустая строка и пробелы — пустые правила (дефолт не подставляется)", () => {
+    expect(resolveBrowserToolRules({ ZCODE_LOT_MAP_BROWSER_TOOLS: "" })).toEqual({
+      exact: new Set(),
+      prefixes: new Set(),
+    });
+    expect(resolveBrowserToolRules({ ZCODE_LOT_MAP_BROWSER_TOOLS: "   " })).toEqual({
+      exact: new Set(),
+      prefixes: new Set(),
+    });
+  });
+
+  it("явные mcp__-префиксы и короткие имена в нижнем регистре", () => {
+    const rules = resolveBrowserToolRules({
+      ZCODE_LOT_MAP_BROWSER_TOOLS: " MCP__My_Browser__ , CustomBrowser ",
+    });
+    expect([...rules.exact]).toEqual(["custombrowser"]);
+    expect([...rules.prefixes].sort()).toEqual(["mcp__custombrowser__", "mcp__my_browser__"]);
+  });
+
+  it("конфликты с другими станциями, session/sessions и голый mcp__ пропускаются", () => {
+    const rules = resolveBrowserToolRules({
+      ZCODE_LOT_MAP_BROWSER_TOOLS:
+        "read,bash,memory,mcp__codegraph__,notesession,somesessions,mcp__,mcp___",
+    });
+    expect(rules.exact.size).toBe(0);
+    expect(rules.prefixes.size).toBe(0);
+  });
+
+  it("невалидные имена молча игнорируются", () => {
+    const rules = resolveBrowserToolRules({ ZCODE_LOT_MAP_BROWSER_TOOLS: "bad name!,ok-browser" });
+    expect([...rules.exact]).toEqual(["ok-browser"]);
+    expect([...rules.prefixes]).toEqual(["mcp__ok-browser__"]);
   });
 });
 
@@ -63,7 +138,35 @@ describe("classifyTool", () => {
     expect(classifyTool("Skill")).toEqual({ station: "skills", labelKey: "tool.skill" });
   });
 
-  it("MCP-имена — только по префиксу проверенного сервера", () => {
+  it("встроенные координатор и фоновые задачи — станция agents", () => {
+    for (const name of ["RespondToCoordinator", "TaskOutput", "TaskStop"]) {
+      expect(classifyTool(name)).toEqual({ station: "agents", labelKey: "tool.agent" });
+    }
+  });
+
+  it("встроенные инструменты планирования, todo и расписаний — станция model", () => {
+    for (const name of [
+      "TodoWrite",
+      "TodoRead",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "CronCreate",
+      "CronUpdate",
+      "CronDelete",
+      "CronList",
+      "CronPauseSelf",
+      "OffPeakCreate",
+      "OffPeakList",
+    ]) {
+      expect(classifyTool(name)).toEqual({ station: "model", labelKey: "station.model" });
+    }
+  });
+
+  it("MCP-имена — по префиксу проверенного сервера и дефолтным правилам", () => {
+    expect(classifyTool("mcp__megamemory__understand")).toEqual({
+      station: "memory",
+      labelKey: "tool.memory",
+    });
     expect(classifyTool("mcp__megamemory__list_sessions")).toEqual({
       station: "memory",
       labelKey: "tool.memory",
@@ -76,6 +179,20 @@ describe("classifyTool", () => {
       station: "browser",
       labelKey: "station.browser",
     });
+    for (const name of [
+      "mcp__chrome_dev__click",
+      "mcp__chrome-devtools__navigate_page",
+      "mcp__firefox__take_snapshot",
+      "mcp__firefox-devtools__list_pages",
+      "mcp__yandex-devtools__click",
+      "mcp__yandex-browser__navigate",
+      "mcp__playwright__browser_click",
+    ]) {
+      expect(classifyTool(name)).toEqual({
+        station: "browser",
+        labelKey: "station.browser",
+      });
+    }
     expect(classifyTool("mcp__web_reader__fetch")).toEqual({
       station: "network",
       labelKey: "tool.web-fetch",
@@ -86,10 +203,48 @@ describe("classifyTool", () => {
     });
   });
 
+  it("очищенные настройки memoryTools/browserTools отключают дефолты, сохраняя вшитые", () => {
+    const cleared = resolveToolRules({
+      ZCODE_LOT_MAP_MEMORY_TOOLS: "",
+      ZCODE_LOT_MAP_BROWSER_TOOLS: "",
+    });
+    expect(classifyTool("mcp__megamemory__understand", cleared)).toEqual({
+      station: "other",
+      labelKey: "station.other",
+    });
+    expect(classifyTool("mcp__chrome_dev__click", cleared)).toEqual({
+      station: "other",
+      labelKey: "station.other",
+    });
+    expect(classifyTool("memory", cleared)).toEqual({
+      station: "memory",
+      labelKey: "tool.memory",
+    });
+    expect(classifyTool("mcp__node_repl__js", cleared)).toEqual({
+      station: "browser",
+      labelKey: "station.browser",
+    });
+  });
+
   it("пользовательские правила станции «Память» — точные имена и префиксы", () => {
-    const rules = resolveMemoryToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "mymem,other" });
+    const rules = resolveToolRules({ ZCODE_LOT_MAP_MEMORY_TOOLS: "mymem,other" });
     expect(classifyTool("MyMem", rules)).toEqual({ station: "memory", labelKey: "tool.memory" });
     expect(classifyTool("mcp__other__read", rules)).toEqual({
+      station: "memory",
+      labelKey: "tool.memory",
+    });
+  });
+
+  it("при совпадении префикса или имени в memoryTools и browserTools побеждает memory", () => {
+    const overlap = resolveToolRules({
+      ZCODE_LOT_MAP_MEMORY_TOOLS: "mcp__shared__,sharedtool",
+      ZCODE_LOT_MAP_BROWSER_TOOLS: "mcp__shared__,sharedtool",
+    });
+    expect(classifyTool("mcp__shared__call", overlap)).toEqual({
+      station: "memory",
+      labelKey: "tool.memory",
+    });
+    expect(classifyTool("sharedtool", overlap)).toEqual({
       station: "memory",
       labelKey: "tool.memory",
     });

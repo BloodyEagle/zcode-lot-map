@@ -109,7 +109,7 @@ const ISOLATED_ENV_KEYS = [
   "ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE",
   "ZCODE_LOT_MAP_CONTEXT_WINDOW", "ZCODE_LOT_MAP_NOW_MS",
   "ZCODE_LOT_MAP_SNAPSHOT_BYTES", "ZCODE_LOT_MAP_MOTION",
-  "ZCODE_LOT_MAP_MEMORY_TOOLS",
+  "ZCODE_LOT_MAP_MEMORY_TOOLS", "ZCODE_LOT_MAP_BROWSER_TOOLS",
 ];
 const ISOLATED_ENV_LOWER = new Set(ISOLATED_ENV_KEYS.map((key) => key.toLowerCase()));
 let isolatedHomeCounter = 0;
@@ -568,7 +568,8 @@ try {
 } finally {
   await closeServer(memoryToolsServer);
 }
-// Отрицательный контроль: та же база без настройки — свои имена остаются other.
+// Отрицательный контроль: та же база без настройки — дефолт сохраняет
+// mcp__megamemory__* в memory, а свои имена остаются other.
 const noToolsServer = await initServer({ ZCODE_SESSION_DB_PATH: memoryToolsDb });
 try {
   const without = await noToolsServer.getBoard(M, "memory-tools-off");
@@ -578,6 +579,97 @@ try {
     `memory=${String(sigCount(without.snapshot, "toolCall|memory|tool.memory|done"))} other=${String(sigCount(without.snapshot, "toolCall|other|station.other|done"))}`);
 } finally {
   await closeServer(noToolsServer);
+}
+// Очищенная настройка (0.3.9): пустая строка отключает дефолт —
+// mcp__megamemory__* переходит в other.
+const clearedMemoryServer = await initServer({
+  ZCODE_SESSION_DB_PATH: memoryToolsDb,
+  ZCODE_LOT_MAP_MEMORY_TOOLS: "",
+});
+try {
+  const cleared = await clearedMemoryServer.getBoard(M, "memory-tools-cleared");
+  check("memory-tools-cleared-megamemory-other",
+    sigCount(cleared.snapshot, "toolCall|memory|tool.memory|done") === 0
+    && sigCount(cleared.snapshot, "toolCall|other|station.other|done") === 4,
+    `memory=${String(sigCount(cleared.snapshot, "toolCall|memory|tool.memory|done"))} other=${String(sigCount(cleared.snapshot, "toolCall|other|station.other|done"))}`);
+} finally {
+  await closeServer(clearedMemoryServer);
+}
+
+// 1b-3. 0.3.9: настройка browserTools (дефолтные MCP-префиксы, пользовательский
+// префикс, очищенная строка с сохранением mcp__node_repl__) и новые встроенные
+// инструменты (координатор/фоновые задачи → agents; todo/plan/cron/offpeak → model).
+const browserToolsDb = join(out, "browser-tools-db.sqlite");
+for (const suffix of ["", "-wal", "-shm"]) {
+  if (existsSync(`${browserToolsDb}${suffix}`)) rmSync(`${browserToolsDb}${suffix}`);
+}
+copyDbWithSidecars(DIRS.profile1, browserToolsDb);
+{
+  const writer = new DatabaseSync(browserToolsDb);
+  writer.exec("PRAGMA journal_mode=WAL");
+  const insert = writer.prepare(
+    "INSERT INTO tool_usage (id, session_id, turn_id, tool_call_id, tool_name, approval_status, status, started_at, completed_at, duration_ms, cancelled_by_user) VALUES (?,?,NULL,?,?,?,?,?,?,?,0)",
+  );
+  const rows = [
+    ["tu-bt-chrome", "mcp__chrome_dev__click"],
+    ["tu-bt-firefox", "mcp__firefox__take_snapshot"],
+    ["tu-bt-yandex", "mcp__yandex-devtools__click"],
+    ["tu-bt-playwright", "mcp__playwright__browser_click"],
+    ["tu-bt-custom", "mcp__my_browser__open"],
+    ["tu-bi-resp", "RespondToCoordinator"],
+    ["tu-bi-taskout", "TaskOutput"],
+    ["tu-bi-taskstop", "TaskStop"],
+    ["tu-bi-todo", "TodoWrite"],
+    ["tu-bi-plan", "EnterPlanMode"],
+    ["tu-bi-cron", "CronCreate"],
+    ["tu-bi-offpeak", "OffPeakCreate"],
+  ];
+  rows.forEach(([id, tool], index) => {
+    insert.run(id, M, `${id}-call`, tool, "allowed", "completed", manifest.nowMs + index, manifest.nowMs + index + 1, 1000);
+  });
+  writer.close();
+}
+const defaultBrowserServer = await initServer({ ZCODE_SESSION_DB_PATH: browserToolsDb });
+try {
+  const defSnap = await defaultBrowserServer.getBoard(M, "browser-tools-default");
+  check("browser-tools-defaults",
+    sigCount(defSnap.snapshot, "toolCall|browser|station.browser|done") === 5
+    && sigCount(defSnap.snapshot, "toolCall|other|station.other|done") === 2,
+    `browser=${String(sigCount(defSnap.snapshot, "toolCall|browser|station.browser|done"))} other=${String(sigCount(defSnap.snapshot, "toolCall|other|station.other|done"))}`);
+  check("builtin-tools-new-agents",
+    sigCount(defSnap.snapshot, "toolCall|agents|tool.agent|done") === 6,
+    `agents=${String(sigCount(defSnap.snapshot, "toolCall|agents|tool.agent|done"))} (3 базовых + RespondToCoordinator/TaskOutput/TaskStop)`);
+  check("builtin-tools-new-model",
+    sigCount(defSnap.snapshot, "toolCall|model|station.model|done") === 4,
+    `model=${String(sigCount(defSnap.snapshot, "toolCall|model|station.model|done"))} (TodoWrite/EnterPlanMode/CronCreate/OffPeakCreate)`);
+} finally {
+  await closeServer(defaultBrowserServer);
+}
+const customBrowserServer = await initServer({
+  ZCODE_SESSION_DB_PATH: browserToolsDb,
+  ZCODE_LOT_MAP_BROWSER_TOOLS: "mcp__my_browser__,mcp__chrome_dev__",
+});
+try {
+  const customSnap = await customBrowserServer.getBoard(M, "browser-tools-custom");
+  check("browser-tools-custom",
+    sigCount(customSnap.snapshot, "toolCall|browser|station.browser|done") === 3
+    && sigCount(customSnap.snapshot, "toolCall|other|station.other|done") === 4,
+    `browser=${String(sigCount(customSnap.snapshot, "toolCall|browser|station.browser|done"))} other=${String(sigCount(customSnap.snapshot, "toolCall|other|station.other|done"))}`);
+} finally {
+  await closeServer(customBrowserServer);
+}
+const clearedBrowserServer = await initServer({
+  ZCODE_SESSION_DB_PATH: browserToolsDb,
+  ZCODE_LOT_MAP_BROWSER_TOOLS: "",
+});
+try {
+  const clearedSnap = await clearedBrowserServer.getBoard(M, "browser-tools-cleared");
+  check("browser-tools-cleared-node-repl-kept",
+    sigCount(clearedSnap.snapshot, "toolCall|browser|station.browser|done") === 1
+    && sigCount(clearedSnap.snapshot, "toolCall|other|station.other|done") === 6,
+    `browser=${String(sigCount(clearedSnap.snapshot, "toolCall|browser|station.browser|done"))} other=${String(sigCount(clearedSnap.snapshot, "toolCall|other|station.other|done"))}`);
+} finally {
+  await closeServer(clearedBrowserServer);
 }
 
 // 1c. Признаки работы модели (§3) на фиксированных часах NOW.
@@ -954,10 +1046,10 @@ try {
   check("agents-two-restart-done-error-both-running",
     childrenOf(agTwoRestart2).length === 2 && twoRestart2Statuses.join(",") === "running,running",
     `статусы: ${twoRestart2Statuses.join(",")}`);
-  const stopTitleCanary = canaryFor(S.AG_STOP_C);
+  const stopTitleCanary = canaryFor(S.AG_STOP);
   check("agents-stop-title-canary-absent",
     stopTitleCanary !== undefined && !JSON.stringify(agStop).includes(stopTitleCanary),
-    "title остановленного ребёнка не выходит в снимок");
+    "title родительской сессии остановленного ребёнка не выходит в снимок");
 
   // Контрактный guard новых статусов: поля и допустимые значения наборов.
   const CONTRACT_EVENT_STATUSES = new Set(["running", "done", "error", "denied", "partial", "unknown"]);

@@ -1,6 +1,6 @@
 {
   "name": "lot-map",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Metadata of the current chat next to the chat. Manual open, graphical station map, read-only SQLite snapshot, no model calls, no background reads.",
   "description_i18n": {
     "ru": "Метаданные текущего чата рядом с чатом. Ручное открытие, графическая карта станций, снимок из read-only SQLite, без обращений к модели и фоновых чтений."
@@ -18,7 +18,8 @@
         "ZCODE_SESSION_DB_PATH": "${user_config.sessionDbPath}",
         "ZCODE_LOT_MAP_CONTEXT_WINDOW": "${user_config.contextWindow}",
         "ZCODE_LOT_MAP_MOTION": "${user_config.motion}",
-        "ZCODE_LOT_MAP_MEMORY_TOOLS": "${user_config.memoryTools}"
+        "ZCODE_LOT_MAP_MEMORY_TOOLS": "${user_config.memoryTools}",
+        "ZCODE_LOT_MAP_BROWSER_TOOLS": "${user_config.browserTools}"
       }
     }
   },
@@ -44,8 +45,14 @@
     "memoryTools": {
       "type": "string",
       "title": "Memory tools",
-      "description": "Optional. Extra tool names or MCP servers that belong to the Memory station, comma-separated, without mcp__. Additive to the built-in memory and mcp__megamemory__. Unknown names are ignored; a name already owned by another station is skipped. Необязательно. Дополнительные имена инструментов или MCP-серверов, относящихся к станции «Память», через запятую, без mcp__. Аддитивно к вшитым memory и mcp__megamemory__. Неизвестные имена игнорируются; имя, уже занятое другой станцией, пропускается.",
-      "default": ""
+      "description": "Comma-separated mcp__… prefixes (matching all tools starting with the prefix) or tool names for the Memory station. Default: mcp__megamemory__. Additive to the built-in memory; clearing the field leaves only the built-in memory. Список префиксов mcp__… (все инструменты, начинающиеся с префикса) или имён инструментов через запятую для станции «Память». По умолчанию: mcp__megamemory__. Аддитивно к встроенному memory; очистка поля оставляет только встроенный memory.",
+      "default": "mcp__megamemory__"
+    },
+    "browserTools": {
+      "type": "string",
+      "title": "Browser tools",
+      "description": "Comma-separated mcp__… prefixes (matching all tools starting with the prefix) or tool names for the Browser station. Additive to the built-in mcp__node_repl__; clearing the field leaves only mcp__node_repl__. A conflict with another built-in station or memoryTools is skipped. Список префиксов mcp__… (все инструменты, начинающиеся с префикса) или имён инструментов через запятую для станции «Браузер». Аддитивно к вшитому mcp__node_repl__; очистка поля оставляет только mcp__node_repl__. Конфликт с другой вшитой станцией или memoryTools пропускается.",
+      "default": "mcp__chrome_dev__,mcp__chrome-devtools__,mcp__firefox__,mcp__firefox-devtools__,mcp__yandex-devtools__,mcp__yandex-browser__,mcp__playwright__"
     }
   },
   "ui": {

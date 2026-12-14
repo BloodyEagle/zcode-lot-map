@@ -22,7 +22,12 @@ to do and show everything we wanted, but we are working on it. The MIT notice is
 
 ## Status
 
-Current version — **0.3.8**: a subagent is named by its task in the event feed —
+Current version — **0.3.9**: added the `browserTools` setting (pre-populated with 7 browser
+MCP prefixes, additive to the built-in `mcp__node_repl__`), moved `mcp__megamemory__` into
+the default value of `memoryTools` (clearing either setting leaves only its built-in rule),
+and expanded built-in tool classification (`RespondToCoordinator`, `TaskOutput`, `TaskStop`
+→ Subagents; `Todo*`, `EnterPlanMode`/`ExitPlanMode`, `Cron*`, `OffPeak*` → Model).
+Before that — **0.3.8**: a subagent is named by its task in the event feed —
 the row reads "Subagents <title> running/done" instead of "Subagents Agent running".
 The name comes from the child session title (trimmed to 120 characters); messages and
 parts of the conversation are still never read.
@@ -126,6 +131,8 @@ Plugin settings:
 | `Session DB path` (`sessionDbPath`) | empty — auto; `off` — do not open the database; full path to `db.sqlite` | empty | Auto takes the profile database only if the current chat is found in it. The panel shows no data on an empty chat — set the full path manually |
 | `Context window size` (`contextWindow`) | empty — from the model registry; a number — fallback | empty | Context window for the ring. Non-numeric values are ignored |
 | `Animations` (`motion`) | toggle: on — full animations; off — follow the system | off | On machines with Windows animations disabled, pulses and motion are not shown — turn the toggle on |
+| `Memory tools` (`memoryTools`) | comma-separated `mcp__…` prefixes or exact tool names; empty — built-in only | `mcp__megamemory__` | Tools for the Memory station, additive to the built-in `memory`. Default matches all tools starting with `mcp__megamemory__`; clearing the field leaves only the built-in `memory` |
+| `Browser tools` (`browserTools`) | comma-separated `mcp__…` prefixes or exact tool names; empty — built-in only | `mcp__chrome_dev__,mcp__chrome-devtools__,mcp__firefox__,mcp__firefox-devtools__,mcp__yandex-devtools__,mcp__yandex-browser__,mcp__playwright__` | Tools for the Browser station, additive to the built-in `mcp__node_repl__`. Clearing the field leaves only `mcp__node_repl__` |
 
 Warning: a panel opened from the global Marketplace on an empty chat will show
 no data — open it next to a saved chat.

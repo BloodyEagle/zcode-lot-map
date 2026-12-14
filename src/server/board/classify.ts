@@ -29,11 +29,25 @@ const BUILTIN_TOOL_MAP: Readonly<Record<string, { station: StationId; labelKey: 
   agent: { station: "agents", labelKey: "tool.agent" },
   task: { station: "agents", labelKey: "tool.agent" },
   sendmessage: { station: "agents", labelKey: "tool.agent" },
+  respondtocoordinator: { station: "agents", labelKey: "tool.agent" },
+  taskoutput: { station: "agents", labelKey: "tool.agent" },
+  taskstop: { station: "agents", labelKey: "tool.agent" },
   askuserquestion: { station: "you", labelKey: "station.you" },
   webfetch: { station: "network", labelKey: "tool.web-fetch" },
   websearch: { station: "network", labelKey: "tool.web-search" },
   memory: { station: "memory", labelKey: "tool.memory" },
   skill: { station: "skills", labelKey: "tool.skill" },
+  todowrite: { station: "model", labelKey: "station.model" },
+  todoread: { station: "model", labelKey: "station.model" },
+  enterplanmode: { station: "model", labelKey: "station.model" },
+  exitplanmode: { station: "model", labelKey: "station.model" },
+  croncreate: { station: "model", labelKey: "station.model" },
+  cronupdate: { station: "model", labelKey: "station.model" },
+  crondelete: { station: "model", labelKey: "station.model" },
+  cronlist: { station: "model", labelKey: "station.model" },
+  cronpauseself: { station: "model", labelKey: "station.model" },
+  offpeakcreate: { station: "model", labelKey: "station.model" },
+  offpeaklist: { station: "model", labelKey: "station.model" },
 };
 
 /**
@@ -49,7 +63,6 @@ const MCP_PREFIX_MAP: ReadonlyArray<{ prefix: string; station: StationId; labelK
   { prefix: "mcp__node_repl__", station: "browser", labelKey: "station.browser" },
   { prefix: "mcp__web_reader__", station: "network", labelKey: "tool.web-fetch" },
   { prefix: "mcp__plugin_image-search_", station: "network", labelKey: "tool.web-search" },
-  { prefix: "mcp__megamemory__", station: "memory", labelKey: "tool.memory" },
 ];
 
 /** Незнакомое имя или имя без доказанной станции — станция other без подписи инструмента. */
@@ -64,36 +77,74 @@ const MEMORY_TOOL: { station: StationId; labelKey: LabelKey } = {
   labelKey: "tool.memory",
 };
 
+/** Станция «Браузер» для пользовательских имён (настройка browserTools). */
+const BROWSER_TOOL: { station: StationId; labelKey: LabelKey } = {
+  station: "browser",
+  labelKey: "station.browser",
+};
+
+/** Значение по умолчанию для настройки `memoryTools` (0.3.9). */
+export const DEFAULT_MEMORY_TOOLS = "mcp__megamemory__";
+
+/** Значение по умолчанию для настройки `browserTools` (0.3.9). */
+export const DEFAULT_BROWSER_TOOLS =
+  "mcp__chrome_dev__,mcp__chrome-devtools__,mcp__firefox__,mcp__firefox-devtools__,mcp__yandex-devtools__,mcp__yandex-browser__,mcp__playwright__";
+
 /**
- * Правила станции «Память» из настройки memoryTools (0.3.6, §6). Значение —
- * CSV имён/MCP-серверов без `mcp__`. Семантика аддитивна к вшитым `memory` и
- * `mcp__megamemory__`; неизвестные/пустые имена молча игнорируются; имя, уже
- * занятое другой станцией (например, `read` → files), пропускается и не
- * перекрывает вшитое правило.
+ * Пользовательские правила станции (настройки `memoryTools` / `browserTools`).
+ * Поддерживаются явные `mcp__`-префиксы (основной формат) и короткие имена
+ * без `mcp__` (обратная совместимость с 0.3.6). Конфликты с вшитыми правилами
+ * других станций и невалидные записи молча пропускаются.
  */
-export interface MemoryToolRules {
-  /** Точные имена (без учёта регистра) → станция «Память». */
+export interface StationToolRules {
+  /** Точные имена (без учёта регистра). */
   readonly exact: ReadonlySet<string>;
-  /** Префиксы `mcp__<имя>__` → станция «Память». */
+  /** Префиксы `mcp__…`. */
   readonly prefixes: ReadonlySet<string>;
 }
 
-const MEMORY_TOOL_NAME = /^[a-z0-9][a-z0-9_.:-]*$/;
+/** Псевдоним для обратной совместимости с 0.3.6. */
+export type MemoryToolRules = StationToolRules;
 
-export function resolveMemoryToolRules(env: NodeJS.ProcessEnv = process.env): MemoryToolRules {
+/** Объединённые пользовательские правила классификации инструментов. */
+export interface ToolRules {
+  readonly memory: StationToolRules;
+  readonly browser: StationToolRules;
+}
+
+const TOOL_NAME_PATTERN = /^[a-z0-9][a-z0-9_.:-]*$/;
+const MCP_PREFIX_PATTERN = /^mcp__[a-z0-9][a-z0-9_.:-]*$/;
+
+function resolveStationToolRules(
+  envKey: string,
+  defaultCsv: string,
+  targetStation: "memory" | "browser",
+  env: NodeJS.ProcessEnv = process.env,
+): StationToolRules {
   const exact = new Set<string>();
   const prefixes = new Set<string>();
-  const raw = env["ZCODE_LOT_MAP_MEMORY_TOOLS"];
+  const raw = env[envKey] === undefined ? defaultCsv : env[envKey];
   if (typeof raw !== "string" || raw.trim().length === 0) return { exact, prefixes };
   for (const part of raw.split(",")) {
     const name = part.trim().toLowerCase();
-    if (!MEMORY_TOOL_NAME.test(name)) continue;
+    if (!TOOL_NAME_PATTERN.test(name)) continue;
+    if (name.startsWith("mcp__")) {
+      if (!MCP_PREFIX_PATTERN.test(name)) continue;
+      const conflict = MCP_PREFIX_MAP.some(
+        (rule) =>
+          rule.station !== targetStation &&
+          (rule.prefix.startsWith(name) || name.startsWith(rule.prefix)),
+      );
+      if (conflict) continue;
+      prefixes.add(name);
+      continue;
+    }
     const prefix = `mcp__${name}__`;
     const builtin = BUILTIN_TOOL_MAP[name];
     const existingPrefix = MCP_PREFIX_MAP.find((rule) => rule.prefix === prefix);
     // Конфликт с вшитым правилом другой станции: имя пропускается целиком.
-    if (builtin !== undefined && builtin.station !== "memory") continue;
-    if (existingPrefix !== undefined && existingPrefix.station !== "memory") continue;
+    if (builtin !== undefined && builtin.station !== targetStation) continue;
+    if (existingPrefix !== undefined && existingPrefix.station !== targetStation) continue;
     // Суффикс session/sessions — вшитое правило станции agents.
     if (builtin === undefined && (name.endsWith("session") || name.endsWith("sessions"))) continue;
     if (builtin === undefined) exact.add(name);
@@ -101,6 +152,39 @@ export function resolveMemoryToolRules(env: NodeJS.ProcessEnv = process.env): Me
   }
   return { exact, prefixes };
 }
+
+/**
+ * Разбирает правила станции «Память» из `ZCODE_LOT_MAP_MEMORY_TOOLS`.
+ * @param env Переменные окружения (по умолчанию `process.env`).
+ * @returns Множества точных имён и `mcp__`-префиксов станции `memory`.
+ */
+export function resolveMemoryToolRules(env: NodeJS.ProcessEnv = process.env): StationToolRules {
+  return resolveStationToolRules("ZCODE_LOT_MAP_MEMORY_TOOLS", DEFAULT_MEMORY_TOOLS, "memory", env);
+}
+
+/**
+ * Разбирает правила станции «Браузер» из `ZCODE_LOT_MAP_BROWSER_TOOLS`.
+ * @param env Переменные окружения (по умолчанию `process.env`).
+ * @returns Множества точных имён и `mcp__`-префиксов станции `browser`.
+ */
+export function resolveBrowserToolRules(env: NodeJS.ProcessEnv = process.env): StationToolRules {
+  return resolveStationToolRules("ZCODE_LOT_MAP_BROWSER_TOOLS", DEFAULT_BROWSER_TOOLS, "browser", env);
+}
+
+/**
+ * Разбирает все пользовательские правила классификации инструментов.
+ * @param env Переменные окружения (по умолчанию `process.env`).
+ * @returns Правила для станций `memory` и `browser`.
+ */
+export function resolveToolRules(env: NodeJS.ProcessEnv = process.env): ToolRules {
+  return {
+    memory: resolveMemoryToolRules(env),
+    browser: resolveBrowserToolRules(env),
+  };
+}
+
+/** Предвычисленные правила классификации по умолчанию (без env-переопределений). */
+export const DEFAULT_TOOL_RULES: ToolRules = resolveToolRules({});
 
 /** Приоритет статусов при конфликте источников: terminal > running > unknown. */
 const STATUS_RANK: Readonly<Record<EventStatus, number>> = {
@@ -160,7 +244,7 @@ export function statusFromPartState(status: string | null): EventStatus {
  */
 export function classifyTool(
   toolName: string | null,
-  memoryRules: MemoryToolRules = { exact: new Set(), prefixes: new Set() },
+  rules: ToolRules = DEFAULT_TOOL_RULES,
 ): { station: StationId; labelKey: LabelKey } {
   if (toolName === null) return OTHER_TOOL;
   const name = toolName.toLowerCase();
@@ -171,16 +255,20 @@ export function classifyTool(
     for (const rule of MCP_PREFIX_MAP) {
       if (name.startsWith(rule.prefix)) return { station: rule.station, labelKey: rule.labelKey };
     }
-    // 0.3.6: пользовательские MCP-префиксы станции «Память».
-    for (const prefix of memoryRules.prefixes) {
+    // Пользовательские MCP-префиксы (приоритет: memory раньше browser).
+    for (const prefix of rules.memory.prefixes) {
       if (name.startsWith(prefix)) return MEMORY_TOOL;
+    }
+    for (const prefix of rules.browser.prefixes) {
+      if (name.startsWith(prefix)) return BROWSER_TOOL;
     }
     return OTHER_TOOL;
   }
   const mapped = BUILTIN_TOOL_MAP[name];
   if (mapped !== undefined) return mapped;
-  // 0.3.6: пользовательские точные имена станции «Память».
-  if (memoryRules.exact.has(name)) return MEMORY_TOOL;
+  // Пользовательские точные имена (приоритет: memory раньше browser).
+  if (rules.memory.exact.has(name)) return MEMORY_TOOL;
+  if (rules.browser.exact.has(name)) return BROWSER_TOOL;
   // Работа с сессиями хоста (имена без mcp__-префикса) — станция агентов.
   if (name.endsWith("session") || name.endsWith("sessions")) {
     return { station: "agents", labelKey: "tool.agent" };
