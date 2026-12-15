@@ -22,15 +22,20 @@ to do and show everything we wanted, but we are working on it. The MIT notice is
 
 ## Status
 
-Current version — **0.3.9**: added the `browserTools` setting (pre-populated with 7 browser
+Current version — **0.3.10**: the subagent row in the event feed shows the **task name**
+from the parent `Agent` call (e.g. "Map plan42 diff: db/tools/digest"). In 0.3.8–0.3.9 the
+row was built from the child session title, which for real subagents is the first line of the
+input (`title_source = first_input`) — so the feed showed "You are doing a READ-ONLY
+conformance mapping…" instead of the task. Messages and parts of the conversation are still
+never read.
+Before that — **0.3.9**: added the `browserTools` setting (pre-populated with 7 browser
 MCP prefixes, additive to the built-in `mcp__node_repl__`), moved `mcp__megamemory__` into
 the default value of `memoryTools` (clearing either setting leaves only its built-in rule),
 and expanded built-in tool classification (`RespondToCoordinator`, `TaskOutput`, `TaskStop`
 → Subagents; `Todo*`, `EnterPlanMode`/`ExitPlanMode`, `Cron*`, `OffPeak*` → Model).
-Before that — **0.3.8**: a subagent is named by its task in the event feed —
-the row reads "Subagents <title> running/done" instead of "Subagents Agent running".
-The name comes from the child session title (trimmed to 120 characters); messages and
-parts of the conversation are still never read.
+Before that — **0.3.8**: a subagent got a name in the event feed — the row reads
+"Subagents <name> running/done" instead of "Subagents Agent running". The name came from the
+child session title (trimmed to 120 characters); see 0.3.10 for why that was replaced.
 Before that — **0.3.7**: one universal package for ZCode Desktop on Windows x64,
 Linux x64/arm64 and macOS arm64/x64; Node is provided by the host (ZCode Desktop
 fallback, Node 24). What is new: the "model is thinking" label is precise now —

@@ -875,6 +875,9 @@ const LONG_CHILD_TITLE = `synth-agents-child-old ${"длинное имя зад
 addSession(db1, { id: AG_OLD, taskType: "subagent_child", parentId: AG, directory: DIR_ONE, title: LONG_CHILD_TITLE, created: NOW - 40 * 60_000, updated: NOW - 31 * 60_000 });
 // Завершённый — done, endedAt = time_updated.
 addSession(db1, { id: AG_DONE, taskType: "subagent_child", parentId: AG, directory: DIR_ONE, title: "synth-agents-child-done", created: NOW - 500_000, updated: NOW - 300_000, lastOutcome: "completed" });
+// Имя задачи (0.3.9) — подпись родительского вызова Agent: у реального ребёнка
+// session.title — начало промпта (`first_input`), а detail должен показывать задачу.
+addToolPart(db1, { id: "prt-ag-run", messageId: "msg-ag-a", sessionId: AG, sequence: 3, callId: "call-ag-run", tool: "Agent", status: "completed", start: NOW - 120_000, end: NOW - 60_000, input: { description: "synth-agents-task-running" }, childSessionId: AG_RUN, timeCreated: NOW - 120_000, timeUpdated: NOW - 60_000 });
 // Время из будущего свежим не считается — unknown.
 addSession(db1, { id: AG_FUT, taskType: "subagent_child", parentId: AG, directory: DIR_ONE, title: "synth-agents-child-future", created: NOW + 60_000, updated: NOW + 60_000 });
 // Удалённый — не виден.
@@ -890,8 +893,8 @@ const AG_LINKP = "sess-g4-AGENTS-link";
 addSession(db1, { id: AG_LINKP, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-link", created: NOW - 3_600_000, updated: NOW });
 addMessage(db1, { id: "msg-aglp-a", sessionId: AG_LINKP, sequence: 1, role: "assistant", time: NOW - 250_000 });
 addSession(db1, { id: AG_LINK, taskType: "subagent_child", parentId: AG_LINKP, directory: DIR_ONE, title: "synth-agents-child-link", created: NOW - 200_000, updated: NOW - 150_000, lastOutcome: "completed" });
-addToolPart(db1, { id: "prt-ag-link-1", messageId: "msg-aglp-a", sessionId: AG_LINKP, sequence: 1, callId: "call-ag-link-1", tool: "Agent", status: "completed", start: NOW - 220_000, end: NOW - 200_000, childSessionId: AG_LINK, timeCreated: NOW - 220_000, timeUpdated: NOW - 200_000 });
-addToolPart(db1, { id: "prt-ag-link-2", messageId: "msg-aglp-a", sessionId: AG_LINKP, sequence: 2, callId: "call-ag-link-2", tool: "Agent", status: "completed", start: NOW - 210_000, end: NOW - 205_000, childSessionId: AG_LINK, timeCreated: NOW - 210_000, timeUpdated: NOW - 205_000 });
+addToolPart(db1, { id: "prt-ag-link-1", messageId: "msg-aglp-a", sessionId: AG_LINKP, sequence: 1, callId: "call-ag-link-1", tool: "Agent", status: "completed", start: NOW - 220_000, end: NOW - 200_000, input: { description: "synth-agents-link-task" }, childSessionId: AG_LINK, timeCreated: NOW - 220_000, timeUpdated: NOW - 200_000 });
+addToolPart(db1, { id: "prt-ag-link-2", messageId: "msg-aglp-a", sessionId: AG_LINKP, sequence: 2, callId: "call-ag-link-2", tool: "Agent", status: "completed", start: NOW - 210_000, end: NOW - 205_000, input: { description: "synth-agents-link-task-second" }, childSessionId: AG_LINK, timeCreated: NOW - 210_000, timeUpdated: NOW - 205_000 });
 
 // Станция idle: только завершённый ребёнок.
 addSession(db1, { id: AG_IDLE, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-idle", created: NOW - 3_600_000, updated: NOW });
@@ -957,6 +960,8 @@ const AG_EPOCH_C = "sess-g4-AGENTS-epoch-c";
 // источник detail (0.3.8), поэтому канарейка title перенесена на родительскую AG_STOP.
 addSession(db1, { id: AG_STOP, taskType: "interactive", directory: DIR_ONE, title: CANARIES.title, created: NOW - 3_600_000, updated: NOW });
 addSession(db1, { id: AG_STOP_C, taskType: "subagent_child", parentId: AG_STOP, directory: DIR_ONE, title: "synth-agents-child-stopped", created: NOW - 120_000, updated: NOW - 60_000, lastOutcome: "interrupted" });
+addMessage(db1, { id: "msg-ag-stop-a", sessionId: AG_STOP, sequence: 1, role: "assistant", time: NOW - 120_000 });
+addToolPart(db1, { id: "prt-ag-stop-c", messageId: "msg-ag-stop-a", sessionId: AG_STOP, sequence: 1, callId: "call-ag-stop-c", tool: "Agent", status: "completed", start: NOW - 120_000, end: NOW - 60_000, input: { description: "synth-agents-task-stopped" }, childSessionId: AG_STOP_C, timeCreated: NOW - 120_000, timeUpdated: NOW - 60_000 });
 // Ошибочный ребёнок: статус error, endedAt = time_updated.
 addSession(db1, { id: AG_ERR, taskType: "interactive", directory: DIR_ONE, title: "synth-agents-child-error", created: NOW - 3_600_000, updated: NOW });
 addSession(db1, { id: AG_ERR_C, taskType: "subagent_child", parentId: AG_ERR, directory: DIR_ONE, title: "synth-agents-child-error-c", created: NOW - 120_000, updated: NOW - 60_000, lastOutcome: "error" });

@@ -758,11 +758,14 @@ function assembleEvents(
   for (const child of data.children) {
     if (child.taskType !== "subagent_child") continue;
     const classified = classifyChild(child, nowMs);
-    // Имя задачи — заголовок дочерней сессии (0.3.8): без него в ленте стояло
-    // «Субагенты Агент выполняется», и какой именно субагент работает, было не
-    // прочитать вообще. Тот же источник, что хост уже показывает в своём списке
-    // субагентов при создании. NULL/пусто — запасная подпись по labelKey.
-    const detail = child.title === null ? null : cleanDetail(child.title);
+    // Имя задачи (0.3.9): сначала подпись родительского вызова Agent
+    // (`state.input.description`), затем запасной заголовок дочерней сессии.
+    // У реальных детей `session.title` — это начало промпта (`first_input`),
+    // поэтому подпись вызова важнее: без неё в ленте стояло «Субагенты Агент
+    // выполняется» или начало задания, и какой именно субагент работает, было не
+    // прочитать. NULL/пусто — запасная подпись по labelKey.
+    const detailSource = child.description ?? child.title;
+    const detail = detailSource === null ? null : cleanDetail(detailSource);
     events.push({
       key: opaqueKey("cs", child.id),
       kind: "childSession",

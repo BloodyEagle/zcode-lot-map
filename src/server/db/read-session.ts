@@ -138,6 +138,17 @@ type ChildSessionDraft = {
    * подписи нет (остаётся запасная «Агент»).
    */
   readonly title: string | null;
+  /**
+   * Имя задачи из родительского вызова Agent (0.3.9) — `state.input.description`
+   * части с `metadata.childSessionId` = id ребёнка. Это короткая подпись, которую
+   * задаёт вызывающая сторона (например, «Map plan42 diff: db/tools/digest»).
+   * У реальных детей `session.title` — начало промпта (`title_source` =
+   * `first_input`), поэтому для имени задачи он не годится. Подпись берётся из
+   * частей окна сообщений; если вызов вне окна — null, и остаётся запасной
+   * заголовок `title`. Читается только скалярное поле description; `part.data`
+   * целиком не разбирается.
+   */
+  readonly description: string | null;
 };
 
 export type ChildSessionRow = ChildSessionDraft & {
@@ -464,6 +475,17 @@ export function readSessionData(
     // 7. Дети — по parent_id (0.3.4): строки session с parent_id этой сессии и
     //    task_type 'subagent_child'. Точная связь metadata.childSessionId из частей
     //    окна только дополняет тот же список; дедупликация по id. Глубина 1.
+    // 0.3.9: имена задач детей — из родительских вызовов Agent
+    // (`state.input.description` + `metadata.childSessionId`). Части окна уже
+    // прочитаны; берём первую непустую подпись на ребёнка.
+    const childDescriptionById = new Map<string, string>();
+    for (const part of parts) {
+      if (part.childSessionId === null || part.inputDescription === null) continue;
+      if (part.inputDescription.length === 0) continue;
+      if (!childDescriptionById.has(part.childSessionId)) {
+        childDescriptionById.set(part.childSessionId, part.inputDescription);
+      }
+    }
     const childById = new Map<string, ChildSessionDraft>();
     const pushChild = (row: Row): void => {
       const id = String(row["id"] ?? "");
@@ -475,6 +497,7 @@ export function readSessionData(
         timeCreated: asNumber(row["time_created"]),
         timeUpdated: asNumber(row["time_updated"]),
         title: asString(row["title"]),
+        description: childDescriptionById.get(id) ?? null,
       });
     };
     const childRows = db
