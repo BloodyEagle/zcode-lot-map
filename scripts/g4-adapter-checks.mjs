@@ -878,6 +878,10 @@ try {
   check("agents-link-single-event",
     agLinkChildren.length === 1 && agLinkChildren[0].status === "done",
     `childSession=${String(agLinkChildren.length)} status=${String(agLinkChildren[0]?.status)}`);
+  // Две части со связью на одного ребёнка — берётся первая подпись вызова.
+  check("agents-link-task-description-first",
+    agLinkChildren[0]?.detail === "synth-agents-link-task",
+    `detail=${String(agLinkChildren[0]?.detail)}`);
 
   const agIdle = await gapRead(S.AG_IDLE);
   check("agents-station-idle", stationOf(agIdle, "agents") === "idle",
@@ -913,13 +917,14 @@ try {
       && childrenOf(agWin).length === 2,
     `events=${String(agWin?.events?.length)} childSession=${String(childrenOf(agWin).length)} truncated=${String(agWin?.coverage?.truncatedEvents)}`);
 
-  // Имя задачи — заголовок дочерней сессии (0.3.8): он выводится в detail
-  // события childSession, поэтому строка панели читается как
-  // «Субагенты <заголовок> <статус>», а не «Субагенты Агент выполняется».
-  // Проверяется и обрезка: берём длинный заголовок и сверяем его с detail.
+  // Имя задачи (0.3.9) — подпись родительского вызова Agent
+  // (`state.input.description` + `metadata.childSessionId`), она и выводится в
+  // detail события childSession: у реального ребёнка `session.title` — начало
+  // промпта, а не задание. Проверяется и запасной вариант: у ребёнка без вызова
+  // Agent в окне остаётся заголовок, обрезанный до 120 символов с «…».
   const runningChild = childrenOf(agSnap).find((event) => event.status === "running");
-  check("agents-child-title-detail",
-    agChildren.length > 0 && runningChild?.detail === "synth-agents-child-running",
+  check("agents-child-task-description",
+    agChildren.length > 0 && runningChild?.detail === "synth-agents-task-running",
     `detail работающего=${String(runningChild?.detail)}`);
   // Длинный заголовок — тот же detail, но урезанный до 120 символов и с «…».
   const oldChildDetail = agChildren.find((event) => event.status === "unknown")?.detail;
@@ -943,6 +948,9 @@ try {
   check("agents-child-stop-ended",
     stopChildren[0]?.startedAt === isoAgo(120_000) && stopChildren[0]?.endedAt === isoAgo(60_000),
     `startedAt=${String(stopChildren[0]?.startedAt)} endedAt=${String(stopChildren[0]?.endedAt)}`);
+  check("agents-child-task-description-stop",
+    stopChildren[0]?.detail === "synth-agents-task-stopped",
+    `detail остановленного=${String(stopChildren[0]?.detail)}`);
   const agErr = await gapRead(S.AG_ERR);
   const errChildren = childrenOf(agErr);
   check("agents-child-error-status", errChildren.length === 1 && errChildren[0].status === "error",
