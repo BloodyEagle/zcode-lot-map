@@ -22,7 +22,17 @@ to do and show everything we wanted, but we are working on it. The MIT notice is
 
 ## Status
 
-Current version — **0.3.10**: the subagent row in the event feed shows the **task name**
+Current version — **0.3.11**: the central **Model** block stays live for the whole turn
+while the model is thinking and generating. Before, the block was empty for most of the
+reasoning phase: ZCode writes `model_usage`/`turn_usage` rows and message parts only once
+the generation is over. Now the plugin reads the one signal the profile database carries in
+flight — the latest assistant message has no `finish` mark yet. Two guards keep interrupted
+and failed turns from showing as "working": a 30-minute window from the message creation
+time, and a completed turn record (`cancelled`/`error`) dated no earlier than the message.
+While a tool is running in the open turn the caption is not asserted: the "Now" line falls
+back to the earlier "Model is writing". Only the scalar `finish` mark is read from the
+message; the text of messages and parts is still never read.
+Before that — **0.3.10**: the subagent row in the event feed shows the **task name**
 from the parent `Agent` call (e.g. "Map plan42 diff: db/tools/digest"). In 0.3.8–0.3.9 the
 row was built from the child session title, which for real subagents is the first line of the
 input (`title_source = first_input`) — so the feed showed "You are doing a READ-ONLY

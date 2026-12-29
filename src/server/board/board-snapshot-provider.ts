@@ -500,8 +500,60 @@ const fresh = (at: number | null, windowMs: number, nowMs: number): boolean =>
 const TERMINAL_MODEL_STATUSES: ReadonlySet<string> = new Set(["completed", "error", "cancelled"]);
 
 /**
+ * Активность открытого хода (0.3.11): последнее assistant-сообщение сессии ещё
+ * не получило `data.finish`. Хост крутит кольцо по живому состоянию сессии
+ * (стриминг text/reasoning, инструмент running/pendingApproval, субагент); в
+ * БД ближайший эквивалент — отсутствие `finish`, пока ход не завершён.
+ *
+ * Две защиты от «застрявших» сообщений (замер живой базы 4.2.3):
+ * - окно MODEL_THINKING_WINDOW_MS от time_created сообщения: каждый шаг модели
+ *   создаёт новое assistant-сообщение, старое без finish — мёртвый ход;
+ * - терминальная строка turn_usage с completed_at не раньше time_created
+ *   сообщения: ход уже окончен (прерван → cancelled, упал → error), а finish у
+ *   сообщения не появится никогда. У живого хода сообщение новее завершения
+ *   предыдущего хода.
+ *
+ * Подпись. Хост не пишет размышления и ответ инкрементально: всю фазу
+ * генерации в БД висит только step-start, а reasoning/text/tool-части
+ * сбрасываются одним пакетом в её конце. Поэтому в открытом ходе нет фазы
+ * «пишет ответ»: пока в сообщении выполняется инструмент (state.status
+ * running/pending, не собственное имя) — state none (подпись не заявляем, UI
+ * показывает фолбэк «Модель работает»), иначе — thinking. Сам шаг остаётся
+ * running в обоих случаях.
+ *
+ * @returns активность открытого хода; null — ход не открыт, у цепочки своего
+ * мнения нет.
+ */
+function openTurnActivity(data: SessionWindowData, nowMs: number): ModelActivity | null {
+  const last = data.messages.find((message) => message.role === "assistant");
+  if (last === undefined || last.finish !== null) return null;
+  const created = last.timeCreated;
+  if (!fresh(created, MODEL_THINKING_WINDOW_MS, nowMs)) return null;
+  const turn = data.modelTurn;
+  if (
+    turn !== null &&
+    turn.status !== null &&
+    TERMINAL_TURN_STATUSES.has(turn.status) &&
+    turn.completedAt !== null &&
+    created !== null &&
+    turn.completedAt >= created
+  ) {
+    return null;
+  }
+  const toolRunning = data.parts.some(
+    (part) =>
+      part.messageId === last.id &&
+      part.type === "tool" &&
+      (part.stateStatus === "running" || part.stateStatus === "pending") &&
+      (part.toolName === null || !OWN_TOOL_NAMES.includes(part.toolName)),
+  );
+  return { running: true, pending: true, state: toolRunning ? "none" : "thinking" };
+}
+
+/**
  * Эвристика «модель думает/генерирует» (0.3.7). Приоритет источников:
- * turn_usage (ход целиком) → model_usage (запрос) → свежежесть assistant/частей.
+ * turn_usage (ход целиком) → model_usage (запрос) → открытый ход (0.3.11:
+ * последнее assistant-сообщение без `data.finish`) → свежежесть assistant/частей.
  *
  * Состояния:
  * - writing — первый токен свежий (MODEL_FLIGHT_WINDOW_MS) или свежие части;
@@ -511,7 +563,8 @@ const TERMINAL_MODEL_STATUSES: ReadonlySet<string> = new Set(["completed", "erro
  * - queue — ход начался, но модель не стартовала (`first_model_start_at IS
  *   NULL`) и токена/частей нет дольше MODEL_QUEUE_MS;
  * - pause — запроса нет, но свежий триггер (заполнитель modelGapEvent);
- * - none — терминальный ход/запрос без свежих частей либо данных нет.
+ * - none — терминальный ход/запрос без свежих частей, либо ход открыт, но
+ *   выполняется инструмент, либо данных нет.
  *
  * Точный живой статус знает только хост: внутренняя очередь хоста и сам факт
  * reasoning по БД видны только косвенно (через `first_model_start_at`).
@@ -526,7 +579,11 @@ function modelActivity(data: SessionWindowData, nowMs: number): ModelActivity {
       // Терминальный ход: запроса нет. Свежие части — только хвост стриминга.
       // Открытая строка model_usage новее хода (например, ход ещё не записан) —
       // продолжаем с неё, иначе терминальный ход гасит живой запрос.
-      if (data.openModelUsage === null) return { running: assistantActive, pending: false, state: writing };
+      if (data.openModelUsage === null) {
+        const openTurn = openTurnActivity(data, nowMs);
+        if (openTurn !== null) return openTurn;
+        return { running: assistantActive, pending: false, state: writing };
+      }
     }
     if (turn.status === null || turn.status === "running") {
       // writing: первый токен свежий.
@@ -576,6 +633,9 @@ function modelActivity(data: SessionWindowData, nowMs: number): ModelActivity {
     }
     return { running: assistantActive, pending: true, state: writing };
   }
+
+  const openTurn = openTurnActivity(data, nowMs);
+  if (openTurn !== null) return openTurn;
 
   return { running: assistantActive, pending: false, state: writing };
 }

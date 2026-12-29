@@ -763,6 +763,13 @@ try {
   expectActivity(await mtExpectDone(manifest.sessions.MT_TOKEN_STALE, "model-thinking-token-stale-done"), null, "model-activity-token-stale-absent");
   expectActivity(await mtExpectRunning(manifest.sessions.MT_TOKEN_STALE_OPEN, "model-thinking-token-stale-open-running"), "thinking", "model-activity-token-stale-open");
   expectActivity(await mtExpectRunning(manifest.sessions.MT_TURN_PRIORITY, "model-thinking-turn-priority-running"), "writing", "model-activity-turn-priority");
+  // 0.3.11: открытый ход — последнее assistant-сообщение без data.finish.
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_OPEN_TURN, "model-open-turn-running"), "thinking", "model-activity-open-turn-thinking");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_OPEN_TURN_FLUSHED, "model-open-turn-flushed-running"), "thinking", "model-activity-open-turn-flushed-thinking");
+  expectActivity(await mtExpectRunning(manifest.sessions.MT_OPEN_TURN_TOOL, "model-open-turn-tool-running"), null, "model-activity-open-turn-tool-absent");
+  expectActivity(await mtExpectDone(manifest.sessions.MT_OPEN_TURN_ENDED, "model-open-turn-ended-done"), null, "model-activity-open-turn-ended-absent");
+  expectActivity(await mtExpectDone(manifest.sessions.MT_OPEN_TURN_STALE, "model-open-turn-stale-done"), null, "model-activity-open-turn-stale-absent");
+  expectActivity(await mtExpectDone(manifest.sessions.MT_FINISHED_TURN, "model-finished-turn-done"), null, "model-activity-finished-turn-absent");
 
   // requireOk: сначала требуем успешный RPC и привязанный снимок availability=ok;
   // иначе отрицательное утверждение («заполнителя нет») прошло бы на пустом
