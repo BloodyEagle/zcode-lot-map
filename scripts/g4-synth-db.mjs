@@ -296,6 +296,9 @@ function addMessage(db, { id, sessionId, sequence, role, time, synthetic, text, 
     role,
     agent: "zcode-agent",
     time: new Date(time).toISOString(),
+    // Хост пишет finish у завершённых assistant-сообщений (0.3.11): фикстуры
+    // по умолчанию «закрыты», открытый ход задаётся явно через extra.
+    ...(role === "assistant" ? { finish: "stop" } : {}),
     ...(synthetic === undefined ? {} : { synthetic }),
     // Канарка в запрещённом поле: текст не читается и не выходит в DTO.
     ...(text === undefined ? {} : { preview: text }),
@@ -544,6 +547,12 @@ const MT_TOKEN_FRESH = "sess-g4-MODEL-thinking-token-fresh";
 const MT_TOKEN_STALE = "sess-g4-MODEL-thinking-token-stale";
 const MT_TOKEN_STALE_OPEN = "sess-g4-MODEL-thinking-token-stale-open";
 const MT_TURN_PRIORITY = "sess-g4-MODEL-thinking-turn-priority";
+const MT_OPEN_TURN = "sess-g4-MODEL-open-turn";
+const MT_OPEN_TURN_FLUSHED = "sess-g4-MODEL-open-turn-flushed";
+const MT_OPEN_TURN_TOOL = "sess-g4-MODEL-open-turn-tool";
+const MT_OPEN_TURN_ENDED = "sess-g4-MODEL-open-turn-ended";
+const MT_OPEN_TURN_STALE = "sess-g4-MODEL-open-turn-stale";
+const MT_FINISHED_TURN = "sess-g4-MODEL-finished-turn";
 
 // Запрос в очереди: started есть, first_token_at нет, свежий user-триггер.
 // Не running, и заполнитель «между шагами» не выдаётся.
@@ -641,6 +650,43 @@ addMessage(db1, { id: "msg-mtpriority-u", sessionId: MT_TURN_PRIORITY, sequence:
 addMessage(db1, { id: "msg-mtpriority-a", sessionId: MT_TURN_PRIORITY, sequence: 2, role: "assistant", time: NOW - 599_000 });
 insertTurnUsage(db1, { sessionId: MT_TURN_PRIORITY, turnId: "mt-turn-priority", status: "completed", started: NOW - 300_000, completed: NOW - 200_000 });
 insertModelUsage(db1, { id: "mu-mtpriority-open", sessionId: MT_TURN_PRIORITY, status: "running", started: NOW - 60_000, firstToken: NOW - 59_000 });
+
+// --- 0.3.11: открытый ход (последнее assistant-сообщение без data.finish) ---
+
+// Живая фаза размышлений: в БД нет ничего, кроме step-start (не моделируется).
+addSession(db1, { id: MT_OPEN_TURN, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-open-turn", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mot-u", sessionId: MT_OPEN_TURN, sequence: 1, role: "user", time: NOW - 61_000 });
+addMessage(db1, { id: "msg-mot-a", sessionId: MT_OPEN_TURN, sequence: 2, role: "assistant", time: NOW - 60_000, extra: { finish: null } });
+
+// Свежесброшенные части сами по себе не дают «пишет ответ»: в открытом ходе
+// этой фазы не бывает (хост сбрасывает генерацию одним пакетом).
+addSession(db1, { id: MT_OPEN_TURN_FLUSHED, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-open-turn-flushed", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-motf-u", sessionId: MT_OPEN_TURN_FLUSHED, sequence: 1, role: "user", time: NOW - 61_000 });
+addMessage(db1, { id: "msg-motf-a", sessionId: MT_OPEN_TURN_FLUSHED, sequence: 2, role: "assistant", time: NOW - 60_000, extra: { finish: null } });
+addToolPart(db1, { id: "prt-motf", messageId: "msg-motf-a", sessionId: MT_OPEN_TURN_FLUSHED, sequence: 1, callId: "call-motf", tool: "Bash", status: "completed", start: NOW - 50_000, end: NOW - 1_000, timeCreated: NOW - 50_000, timeUpdated: NOW });
+
+// Инструмент выполняется: подпись не заявляется (state none).
+addSession(db1, { id: MT_OPEN_TURN_TOOL, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-open-turn-tool", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mott-u", sessionId: MT_OPEN_TURN_TOOL, sequence: 1, role: "user", time: NOW - 61_000 });
+addMessage(db1, { id: "msg-mott-a", sessionId: MT_OPEN_TURN_TOOL, sequence: 2, role: "assistant", time: NOW - 60_000, extra: { finish: null } });
+addToolPart(db1, { id: "prt-mott", messageId: "msg-mott-a", sessionId: MT_OPEN_TURN_TOOL, sequence: 1, callId: "call-mott", tool: "Bash", status: "running", start: NOW - 30_000, timeCreated: NOW - 30_000, timeUpdated: NOW - 30_000 });
+
+// Главный контроль: прерванный ход в живой базе — сообщение без finish, ход
+// cancelled завершён позже создания сообщения. Ход мёртв, признак гаснет.
+addSession(db1, { id: MT_OPEN_TURN_ENDED, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-open-turn-ended", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mote-u", sessionId: MT_OPEN_TURN_ENDED, sequence: 1, role: "user", time: NOW - 61_000 });
+addMessage(db1, { id: "msg-mote-a", sessionId: MT_OPEN_TURN_ENDED, sequence: 2, role: "assistant", time: NOW - 60_000, extra: { finish: null } });
+insertTurnUsage(db1, { sessionId: MT_OPEN_TURN_ENDED, turnId: "mt-open-turn-ended", status: "cancelled", started: NOW - 200_000, completed: NOW - 30_000 });
+
+// Контроль окна: открытое сообщение старше MODEL_THINKING_WINDOW_MS (30 мин).
+addSession(db1, { id: MT_OPEN_TURN_STALE, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-open-turn-stale", created: NOW - 2 * 3_600_000, updated: NOW });
+addMessage(db1, { id: "msg-mots-u", sessionId: MT_OPEN_TURN_STALE, sequence: 1, role: "user", time: NOW - 2 * 3_600_000 - 1_000 });
+addMessage(db1, { id: "msg-mots-a", sessionId: MT_OPEN_TURN_STALE, sequence: 2, role: "assistant", time: NOW - 2 * 3_600_000, extra: { finish: null } });
+
+// A/B-контроль к MT_OPEN_TURN: отличается только finish (дефолт "stop").
+addSession(db1, { id: MT_FINISHED_TURN, taskType: "interactive", directory: DIR_ONE, title: "synth-mt-finished-turn", created: NOW - 600_000, updated: NOW });
+addMessage(db1, { id: "msg-mof-u", sessionId: MT_FINISHED_TURN, sequence: 1, role: "user", time: NOW - 61_000 });
+addMessage(db1, { id: "msg-mof-a", sessionId: MT_FINISHED_TURN, sequence: 2, role: "assistant", time: NOW - 60_000 });
 
 // Синтетический ход, который живой writer добавит в A во время проверки.
 const LIVE_MARKER_MSG = "msg-a-live-marker";
@@ -1404,6 +1450,8 @@ const manifest = {
     MT_QUEUE_GRACE, MT_TERMINAL_USAGE, MT_PAUSE, MT_SERVICE,
     MT_TURN_DONE, MT_TURN_DONE_PARTS, MT_TOKEN_FRESH, MT_TOKEN_STALE, MT_TOKEN_STALE_OPEN,
     MT_TURN_PRIORITY,
+    MT_OPEN_TURN, MT_OPEN_TURN_FLUSHED, MT_OPEN_TURN_TOOL,
+    MT_OPEN_TURN_ENDED, MT_OPEN_TURN_STALE, MT_FINISHED_TURN,
     NS_OPEN, RM_DONE,
     busy: "sess-g4-BUSY",
     wal: "sess-g4-WAL",

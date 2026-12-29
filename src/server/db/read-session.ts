@@ -40,6 +40,11 @@ export type WindowMessage = {
   readonly timeUpdated: number | null;
   readonly role: string | null;
   readonly synthetic: number | null;
+  /**
+   * `data.finish` последнего assistant-сообщения (0.3.11): null означает и «поля
+   * нет», и «null» — сообщение ещё не закрыто (ход открыт).
+   */
+  readonly finish: string | null;
 };
 
 export type WindowPart = {
@@ -266,7 +271,8 @@ export function readSessionData(
         .prepare(
           `SELECT id, sequence, time_created, time_updated,
                   CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.role') END AS role,
-                  CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.synthetic') END AS synthetic
+                  CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.synthetic') END AS synthetic,
+                  CASE WHEN json_valid(data) = 1 THEN json_extract(data, '$.finish') END AS finish
            FROM message WHERE session_id = ?
            ORDER BY sequence DESC, time_created DESC, id DESC LIMIT ?`,
         )
@@ -278,6 +284,7 @@ export function readSessionData(
       timeUpdated: asNumber(row["time_updated"]),
       role: asString(row["role"]),
       synthetic: asNumber(row["synthetic"]),
+      finish: asString(row["finish"]),
     }));
 
     // 3. Части только сообщений окна, курсором по индексу части.
